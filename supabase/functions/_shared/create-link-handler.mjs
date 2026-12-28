@@ -235,6 +235,9 @@ export function createLinkHandler(dependencies) {
           fingerprintKeyVersion,
           summaryPolicyVersion: destination.summaryPolicyVersion,
           canonicalBaseUrl,
+          // Stored with the link as its creation verdict (Order 47).
+          safetyProvider: safety.provider,
+          safetyPolicyVersion: safety.policyVersion,
         });
       } catch {
         await releaseReservation();

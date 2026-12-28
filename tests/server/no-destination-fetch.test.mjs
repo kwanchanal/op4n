@@ -11,7 +11,9 @@ import test from "node:test";
 
 const root = new URL("../../", import.meta.url).pathname;
 const SCANNED = ["supabase/functions", "workers"];
-const ALLOWED_TARGETS = ["${supabaseUrl}", "${env.API_BASE_URL}"];
+// WEB_RISK_ENDPOINT is the fixed Google Web Risk Lookup API (Order 47): the
+// destination is sent as a query parameter for screening and never fetched.
+const ALLOWED_TARGETS = ["${supabaseUrl}", "${env.API_BASE_URL}", "${WEB_RISK_ENDPOINT}"];
 
 async function sourceFiles(directory) {
   const entries = await readdir(join(root, directory), { withFileTypes: true });

@@ -7,7 +7,7 @@ import { routeOperation } from "../../supabase/functions/_shared/router.mjs";
 const CREDENTIAL = "c".repeat(64);
 const SHA = "a".repeat(40);
 
-function build(overrides = {}) {
+function build(overrides = {}, { environment = "staging", safetyKind = "deterministic" } = {}) {
   const calls = [];
   const persistence = {
     healthReadiness: async () => { calls.push("healthReadiness"); return { database: true, schema: true }; },
@@ -16,8 +16,8 @@ function build(overrides = {}) {
     ...overrides,
   };
   const handlers = createHealthHandlers({
-    credential: CREDENTIAL, persistence, environment: "staging", releaseSha: SHA, configVersion: "staging-r1",
-    environmentReady: true, frontendOrigin: "https://staging.op4n.com",
+    credential: CREDENTIAL, persistence, environment, releaseSha: SHA, configVersion: "staging-r1",
+    environmentReady: true, frontendOrigin: "https://staging.op4n.com", safetyKind,
     destinationHmacKey: new TextEncoder().encode("TEST-ONLY-DESTINATION-HMAC-KEY-01"), hmac: hmacSha256Hex,
   });
   return { handlers, calls };
@@ -53,7 +53,7 @@ test("every health route rejects a missing or wrong credential", async () => {
 test("readiness is 200 only when environment, database, schema, and synthetic lookup are ready", async () => {
   const ready = await build().handlers.ready(req("health/ready"));
   assert.equal(ready.status, 200);
-  assert.deepEqual((await ready.json()).checks.map((check) => check.name), ["router", "environment", "database", "schema", "redirectLookup"]);
+  assert.deepEqual((await ready.json()).checks.map((check) => check.name), ["router", "environment", "safety", "database", "schema", "redirectLookup"]);
   for (const overrides of [
     { healthReadiness: async () => { throw new Error("db down"); } },
     { healthReadiness: async () => ({ database: true, schema: false }) },
@@ -68,8 +68,24 @@ test("readiness is 200 only when environment, database, schema, and synthetic lo
   }
   const wrongEnvironment = createHealthHandlers({ credential: CREDENTIAL, persistence: {
     healthReadiness: async () => ({ database: true, schema: true }), resolveRedirect: async () => ({ decision: "redirect" }),
-  }, environment: "staging", releaseSha: "not-a-sha", environmentReady: true });
+  }, environment: "staging", releaseSha: "not-a-sha", environmentReady: true, safetyKind: "deterministic" });
   assert.equal((await wrongEnvironment.ready(req("health/ready"))).status, 503);
+});
+
+test("readiness reports safety=real in Production only when the provider is configured (Order 47)", async () => {
+  const safetyCheck = async (environment, safetyKind) => {
+    const response = await build({}, { environment, safetyKind }).handlers.ready(req("health/ready"));
+    const body = await response.json();
+    return { status: response.status, check: (body.checks ?? body.readiness.checks).find((item) => item.name === "safety") };
+  };
+  assert.deepEqual(await safetyCheck("production", "real"), { status: 200, check: { name: "safety", status: "ready", adapter: "real" } });
+  for (const kind of ["unavailable", "deterministic", undefined]) {
+    const result = await safetyCheck("production", kind);
+    assert.equal(result.status, 503, `production ${kind}`);
+    assert.equal(result.check.status, "not_ready");
+  }
+  assert.equal((await safetyCheck("staging", "deterministic")).check.status, "ready");
+  assert.equal((await safetyCheck("staging", "unavailable")).status, 503);
 });
 
 test("ensure creates the synthetic link to the frontend with a destination fingerprint", async () => {

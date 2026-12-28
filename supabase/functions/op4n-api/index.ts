@@ -15,6 +15,7 @@ import {
   createNotificationClaimHandler,
   createNotificationCompleteHandler,
   createRedirectLookupHandler,
+  createSafetyRescreenHandler,
 } from "../_shared/internal-handlers.mjs";
 import { createPublicReadHandlers } from "../_shared/public-read-handlers.mjs";
 import { createReportHandler } from "../_shared/report-handler.mjs";
@@ -33,6 +34,7 @@ const runtimeModes = resolveRuntimeModes({
   environment,
   safetyMode: Deno.env.get("OP4N_SAFETY_MODE"),
   rateLimitMode: Deno.env.get("OP4N_RATE_LIMIT_MODE"),
+  safetyProviderConfigured: (Deno.env.get("OP4N_SAFETY_PROVIDER_KEY") || "").length >= 20,
 });
 const localMode = environment === "local";
 const logger = createLogger({ service: "op4n-api", environment });
@@ -48,9 +50,7 @@ const supabaseSecretKey = Deno.env.get("OP4N_SUPABASE_SECRET_KEY") ||
   (localMode
     ? Deno.env.get("OP4N_LOCAL_SUPABASE_SECRET_KEY") || Deno.env.get("SECRET_KEY")
     : undefined);
-const configuredSafetyPort = createConfiguredSafetyPort({
-  safetyKind: runtimeModes.safety,
-});
+
 const defaultCodeGenerator = createCanonicalCodeGenerator({
   reservedCodes: (Deno.env.get("OP4N_RESERVED_CODES") || "").split(",").filter(Boolean),
 });
@@ -66,6 +66,14 @@ const persistence = createPostgrestPersistence({
   secretKey: supabaseSecretKey,
 });
 const internalCredential = Deno.env.get("INTERNAL_SERVICE_CREDENTIAL");
+// Order 47: Web Risk (or deterministic outside Production) behind the
+// platform denylist. A denylist read failure throws, so screening fails closed.
+const configuredSafetyPort = createConfiguredSafetyPort({
+  safetyKind: runtimeModes.safety,
+  apiKey: Deno.env.get("OP4N_SAFETY_PROVIDER_KEY"),
+  timeoutMs: TIMEOUTS.SAFETY_MS,
+  isDenylisted: (host: string) => persistence.isDenylisted(host),
+});
 const hmacBytes = new TextEncoder().encode(hmacMaterial || "");
 
 // The Postgres limiter derives its daily identity key from the destination
@@ -168,6 +176,7 @@ const health = createHealthHandlers({
   frontendOrigin: environment === "production" ? "https://op4n.com" : "https://staging.op4n.com",
   destinationHmacKey: hmacBytes,
   hmac: hmacSha256Hex,
+  safetyKind: runtimeModes.safety,
 });
 
 const handlers = {
@@ -175,6 +184,17 @@ const handlers = {
   getEnvironmentReadiness: health.ready,
   ensureSyntheticLink: health.ensureSynthetic,
   runOpsDailyCheck: createOpsDailyCheckHandler({ credential: internalCredential, persistence, environment }),
+  runSafetyRescreen: createSafetyRescreenHandler({
+    credential: internalCredential,
+    persistence,
+    environment,
+    safetyPort: configuredSafetyPort,
+    safetyKind: runtimeModes.safety,
+    batchLimit: Number(Deno.env.get("OP4N_RESCREEN_BATCH") || 20),
+    timeoutMs: TIMEOUTS.SAFETY_MS,
+    log: (event: string, fields: Record<string, unknown>) =>
+      logger[event.endsWith("_failed") ? "error" : "warn"](event, { ...fields, outcome: event.endsWith("_failed") ? "error" : "blocked" }),
+  }),
   createGuestCanonicalLink: createHandler,
   resolveCanonicalRedirect: createRedirectLookupHandler({ credential: internalCredential, persistence }),
   recordRedirectClick: createClickHandler({ credential: internalCredential, persistence }),

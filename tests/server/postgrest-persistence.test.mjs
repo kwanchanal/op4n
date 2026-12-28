@@ -49,6 +49,8 @@ test("uses explicit RPCs for reservation, release, and transactional creation", 
     discoveryState: "eligible",
     discoveryPolicyVersion: "r1-discovery-v1",
     canonicalBaseUrl: "https://staging.op4n.me",
+    safetyProvider: "deterministic",
+    safetyPolicyVersion: "r1-safety-v1",
   })).kind, "created");
 
   assert.deepEqual(
@@ -56,7 +58,7 @@ test("uses explicit RPCs for reservation, release, and transactional creation", 
     [
       "begin_creation_idempotency_v1",
       "release_creation_idempotency_v1",
-      "create_guest_link_v2",
+      "create_guest_link_v3",
     ],
   );
   assert.ok(calls.every((call) => call.init.method === "POST"));
@@ -66,6 +68,8 @@ test("uses explicit RPCs for reservation, release, and transactional creation", 
   assert.equal(bodies[2].p_reservation_token, scope.reservationToken);
   assert.equal(bodies[2].p_safe_display_path, "/private?…");
   assert.equal(bodies[2].p_discovery_state, "eligible");
+  assert.equal(bodies[2].p_safety_provider, "deterministic");
+  assert.equal(bodies[2].p_safety_policy_version, "r1-safety-v1");
 });
 
 test("retries only the issued-code unique constraint", async () => {

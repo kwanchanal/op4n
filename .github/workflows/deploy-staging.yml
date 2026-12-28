@@ -128,6 +128,9 @@ jobs:
           INTERNAL_SERVICE_CREDENTIAL: ${{ secrets.INTERNAL_SERVICE_CREDENTIAL }}
           FOUNDER_SUBJECT_ALLOWLIST: ${{ vars.FOUNDER_SUBJECT_ALLOWLIST }}
           RELEASE_SHA: ${{ inputs.release_sha }}
+          # Optional (Order 47): when present, Staging screens with Google Web
+          # Risk; when absent it keeps the deterministic safety mode.
+          SAFETY_PROVIDER_KEY: ${{ secrets.SAFETY_PROVIDER_KEY }}
         run: |
           [[ "$SUPABASE_PROJECT_REF" =~ ^[a-z0-9]{20}$ ]] || { echo "invalid project ref shape"; exit 1; }
           [[ "$FOUNDER_SUBJECT_ALLOWLIST" =~ ^[0-9a-f-]{36}(,[0-9a-f-]{36})*$ ]] || { echo "FOUNDER_SUBJECT_ALLOWLIST variable is missing or malformed"; exit 1; }
@@ -136,7 +139,12 @@ jobs:
           trap 'rm -f "$secrets_file"' EXIT
           {
             echo "OP4N_ENVIRONMENT=staging"
-            echo "OP4N_SAFETY_MODE=deterministic-approved"
+            if [ -n "$SAFETY_PROVIDER_KEY" ]; then
+              echo "OP4N_SAFETY_MODE=web-risk"
+              echo "OP4N_SAFETY_PROVIDER_KEY=$SAFETY_PROVIDER_KEY"
+            else
+              echo "OP4N_SAFETY_MODE=deterministic-approved"
+            fi
             echo "OP4N_RATE_LIMIT_MODE=postgres"
             echo "OP4N_SUPABASE_SECRET_KEY=$STAGING_SECRET_KEY"
             echo "DESTINATION_FINGERPRINT_HMAC_KEY_CURRENT=$HMAC_KEY"

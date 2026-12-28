@@ -24,7 +24,7 @@ export function createPostgrestPersistence({ supabaseUrl, secretKey, fetchImpl =
       });
     },
     async createGuestLink(input) {
-      return callRpc("create_guest_link_v2", {
+      return callRpc("create_guest_link_v3", {
         p_environment: input.environment,
         p_operation: input.operation,
         p_key_hash: input.keyHash,
@@ -43,7 +43,26 @@ export function createPostgrestPersistence({ supabaseUrl, secretKey, fetchImpl =
         p_discovery_state: input.discoveryState,
         p_discovery_policy_version: input.discoveryPolicyVersion,
         p_canonical_base_url: input.canonicalBaseUrl,
+        p_safety_provider: input.safetyProvider ?? null,
+        p_safety_policy_version: input.safetyPolicyVersion ?? null,
       }, { detectCodeCollision: true });
+    },
+    // Malicious URL screening (Order 47).
+    async isDenylisted(host) {
+      return (await callRpc("safety_denylist_match_v1", { p_host: host })) === true;
+    },
+    async safetyRescreenDue(input) {
+      return callRpc("safety_rescreen_due_v1", { p_limit: input.limit });
+    },
+    async recordSafetyCheck(input) {
+      return callRpc("record_safety_check_v1", {
+        p_environment: input.environment,
+        p_link_id: input.linkId,
+        p_trigger: input.checkTrigger,
+        p_verdict: input.verdict,
+        p_provider: input.provider,
+        p_policy_version: input.policyVersion,
+      });
     },
     async listPublicLinks(input) {
       return callRpc("list_public_links_v1", { p_base_url: input.baseUrl, p_limit: input.limit });

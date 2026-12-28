@@ -257,6 +257,9 @@ export function createHealthHandlers({
   frontendOrigin,
   destinationHmacKey,
   hmac,
+  // Safety adapter kind from resolveRuntimeModes (Order 47). Production is
+  // ready only with the real provider; Staging and local accept deterministic.
+  safetyKind = "unavailable",
   requestId = () => crypto.randomUUID(),
 }) {
   const identity = () => ({
@@ -282,6 +285,12 @@ export function createHealthHandlers({
       const environmentOk = ["staging", "production"].includes(environment) &&
         /^[0-9a-f]{40}$/.test(releaseSha || "") && environmentReady === true;
       checks.push({ name: "environment", status: environmentOk ? "ready" : "not_ready" });
+      const safetyOk = environment === "production" ? safetyKind === "real" : ["real", "deterministic"].includes(safetyKind);
+      checks.push({
+        name: "safety",
+        status: safetyOk ? "ready" : "not_ready",
+        adapter: ["real", "deterministic"].includes(safetyKind) ? safetyKind : "unavailable",
+      });
       let database = null;
       try {
         database = await persistence.healthReadiness();
@@ -350,5 +359,77 @@ export function createOpsDailyCheckHandler({ credential, persistence, environmen
     } catch {
       return unavailable(id);
     }
+  };
+}
+
+// POST /api/v1/internal/safety/rescreen (runSafetyRescreen): called hourly by
+// the notifier Worker (Order 47). Re-checks a small batch of links that are
+// 24 hours old or newly reported. A blocked verdict stops the link's redirect
+// and discovery and queues the founder notification (record_safety_check_v1).
+// The first provider failure stops the batch so a quota cap or outage never
+// burns retries; the remaining links stay due for the next run. The response
+// carries counts only.
+export function createSafetyRescreenHandler({
+  credential,
+  persistence,
+  environment,
+  safetyPort,
+  safetyKind,
+  batchLimit = 20,
+  timeoutMs = 3000,
+  log = () => {},
+  requestId = () => crypto.randomUUID(),
+}) {
+  const limit = Math.max(1, Math.min(100, Number(batchLimit) || 20));
+  return async function handleSafetyRescreen(request) {
+    const id = requestId();
+    const denied = authorize(request, credential, id, "POST");
+    if (denied) return denied;
+    if (!["real", "deterministic"].includes(safetyKind) || (environment === "production" && safetyKind !== "real")) {
+      return unavailable(id);
+    }
+    let due;
+    try {
+      due = await persistence.safetyRescreenDue({ limit });
+    } catch {
+      return unavailable(id);
+    }
+    if (!Array.isArray(due)) return unavailable(id);
+
+    const counts = { due: due.length, checked: 0, blocked: 0, stoppedOnProviderFailure: false };
+    for (const item of due) {
+      let decision;
+      try {
+        decision = await Promise.race([
+          safetyPort.decide({ destinationUrl: item.fullDestinationUrl }),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("safety timeout")), timeoutMs)),
+        ]);
+      } catch {
+        decision = null;
+      }
+      if (!decision || !["approved", "blocked"].includes(decision.decision)) {
+        counts.stoppedOnProviderFailure = true;
+        log("safety_rescreen_provider_failed", { requestId: id, code: item.canonicalCode });
+        break;
+      }
+      try {
+        const result = await persistence.recordSafetyCheck({
+          environment,
+          linkId: item.linkId,
+          checkTrigger: item.checkTrigger,
+          verdict: decision.decision,
+          provider: decision.provider,
+          policyVersion: decision.policyVersion,
+        });
+        counts.checked += 1;
+        if (result?.blocked === true) {
+          counts.blocked += 1;
+          log("safety_rescreen_blocked", { requestId: id, code: item.canonicalCode, trigger: item.checkTrigger });
+        }
+      } catch {
+        return unavailable(id);
+      }
+    }
+    return json(200, counts, id);
   };
 }

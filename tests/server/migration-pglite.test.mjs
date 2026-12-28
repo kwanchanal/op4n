@@ -27,6 +27,7 @@ async function database() {
     ["202611270002_health_synthetic.sql", null],
     ["202611270003_ops_alerts.sql", null],
     ["202611270004_r1_metrics.sql", null],
+    ["202612280001_safety_screening.sql", null],
   ]) {
     const sql = await migration(name);
     if (job) assert.match(sql, new RegExp(`cron\\.schedule\\(\\s*'${job}'`));
@@ -658,4 +659,114 @@ test("R1 metrics count links, reports, and moderation time without destinations 
   assert.ok(Number(metrics.medianHoursToFirstModerationAction) >= 1.9);
   assert.equal(metrics.reportsWithoutAction, 0);
   assert.doesNotMatch(JSON.stringify(metrics), /https?:|example\.com|founder:/);
+});
+
+// ── Malicious URL screening (Order 47) ──────────────────────────────────
+async function createV3(db, code, { provider = "deterministic", environment = "staging", destination = "https://example.com/docs" } = {}) {
+  keySeq += 1;
+  const key = (keySeq + 5000).toString(16).padStart(64, "0");
+  const reservation = await value(db, "select public.begin_creation_idempotency_v1($1,'createGuestCanonicalLink',$2,$3)", [environment, key, "b".repeat(64)]);
+  return value(db,
+    `select public.create_guest_link_v3($1,'createGuestCanonicalLink',$2,$3,$4,$5,'T',
+      $6,'https://example.com','/docs','/docs',$7,'HMAC-SHA-256','v1',
+      'r1-safe-path-v1','eligible','r1-discovery-v1',$8,$9,'r1-safety-v1')`,
+    [environment, key, "b".repeat(64), reservation.reservationToken, code, destination, key, BASE, provider]);
+}
+const linkIdOf = (db, code) => value(db, "select cl.id from public.canonical_links cl join public.issued_codes ic on ic.id = cl.issued_code_id where ic.canonical_code = $1", [code]);
+const due = (db, limit = 20) => value(db, "select public.safety_rescreen_due_v1($1)", [limit]);
+const recordCheck = (db, linkId, trigger, verdict, provider = "google-web-risk", environment = "staging") =>
+  value(db, "select public.record_safety_check_v1($1,$2,$3,$4,$5,'r1-safety-v1')", [environment, linkId, trigger, verdict, provider]);
+
+test("creation v3 stores the creation verdict with the link and refuses non-provider verdicts", async () => {
+  const db = await database();
+  const created = await createV3(db, "Saf0000001");
+  assert.equal(created.kind, "created");
+  assert.deepEqual(Object.keys(created.response).sort(), [...CARD_FIELDS, "publicDiscovery"].sort());
+  const check = (await db.query("select check_trigger, verdict, provider, policy_version from public.safety_checks")).rows;
+  assert.deepEqual(check, [{ check_trigger: "creation", verdict: "approved", provider: "deterministic", policy_version: "r1-safety-v1" }]);
+  // A blocked or unknown provider never creates a link; Production accepts only Web Risk.
+  for (const [provider, environment] of [["platform-denylist", "staging"], ["unspecified", "staging"], [null, "staging"], ["deterministic", "production"]]) {
+    await assert.rejects(createV3(db, "Bad000000" + keySeq % 10, { provider, environment }), /invalid safety verdict/, `${provider}/${environment}`);
+  }
+  assert.equal(Number(await value(db, "select count(*) from public.canonical_links")), 1, "rejected verdicts wrote no link rows");
+  assert.equal(Number(await value(db, "select count(*) from public.issued_codes")), 1, "rejected verdicts wrote no code rows");
+  assert.equal((await createV3(db, "Saf0000002", { provider: "google-web-risk", environment: "production" })).kind, "created");
+  await assert.rejects(db.query("update public.safety_checks set verdict = 'blocked'"), /append-only/);
+  await assert.rejects(db.query("delete from public.safety_checks"), /append-only/);
+});
+
+test("the denylist matches a host and its subdomains, never look-alike suffixes, and rejects bad entries", async () => {
+  const db = await database();
+  await db.exec("insert into public.safety_denylist (host, reason) values ('evil.example', 'test')");
+  const match = (host) => value(db, "select public.safety_denylist_match_v1($1)", [host]);
+  assert.equal(await match("evil.example"), true);
+  assert.equal(await match("a.b.evil.example"), true);
+  assert.equal(await match("EVIL.example."), true);
+  assert.equal(await match("notevil.example"), false);
+  assert.equal(await match("evil.example.com"), false);
+  assert.equal(await match(null), false);
+  for (const bad of ["https://evil.example", "Evil.Example", "evil", "*.evil.example", "evil..example"]) {
+    await assert.rejects(db.query("insert into public.safety_denylist (host, reason) values ($1, 'x')", [bad]), undefined, bad);
+  }
+});
+
+test("re-screen selects links 24 hours old once, and again after a new report, newest reports first", async () => {
+  const db = await database();
+  await createV3(db, "Old0000001");
+  await createV3(db, "New0000001");
+  await createV3(db, "Rep0000001");
+  await createV3(db, "Syn0000001");
+  await db.exec("alter table public.canonical_links disable trigger canonical_links_identity_immutable");
+  await db.exec(`update public.canonical_links set created_at = clock_timestamp() - interval '2 days'
+    where id in (select cl.id from public.canonical_links cl join public.issued_codes ic on ic.id = cl.issued_code_id where ic.canonical_code in ('Old0000001','Rep0000001','Syn0000001'))`);
+  await db.exec(`update public.canonical_links set created_at = clock_timestamp() - interval '30 days', synthetic = false
+    where id = (select cl.id from public.canonical_links cl join public.issued_codes ic on ic.id = cl.issued_code_id where ic.canonical_code = 'Rep0000001')`);
+  await db.exec(`update public.canonical_links set synthetic = true
+    where id = (select cl.id from public.canonical_links cl join public.issued_codes ic on ic.id = cl.issued_code_id where ic.canonical_code = 'Syn0000001')`);
+  await db.exec("alter table public.canonical_links enable trigger canonical_links_identity_immutable");
+  // A 30-day-old link is outside the 24-hour window until it is reported.
+  assert.deepEqual((await due(db)).map((item) => [item.canonicalCode, item.checkTrigger]), [["Old0000001", "rescreen_24h"]]);
+  await value(db, "select public.submit_report_v1('staging','Rep0000001',$1,$2,'phishing',null)", ["7".repeat(64), "7".repeat(64)]);
+  const items = await due(db);
+  assert.deepEqual(items.map((item) => [item.canonicalCode, item.checkTrigger]), [["Rep0000001", "rescreen_report"], ["Old0000001", "rescreen_24h"]]);
+  assert.equal(items[0].fullDestinationUrl, "https://example.com/docs");
+  assert.equal((await due(db, 1)).length, 1);
+  for (const item of items) await recordCheck(db, item.linkId, item.checkTrigger, "approved");
+  assert.deepEqual(await due(db), [], "each trigger is checked once");
+});
+
+test("a blocked re-screen stops the redirect, leaves discovery, writes audit, and notifies once", async () => {
+  const db = await database();
+  await createV3(db, "Blk0000001");
+  const linkId = await linkIdOf(db, "Blk0000001");
+  assert.equal((await resolve(db, "Blk0000001")).decision, "redirect");
+  assert.equal((await lookup(db, "Blk0000001")).kind, "card");
+  assert.deepEqual(await recordCheck(db, linkId, "rescreen_24h", "blocked"), { kind: "recorded", blocked: true });
+  assert.equal((await resolve(db, "Blk0000001")).decision, "disabled", "the redirect shows the unavailable page");
+  assert.equal((await list(db)).some((item) => item.canonicalCode === "Blk0000001"), false, "it leaves Latest Links");
+  assert.deepEqual(await lookup(db, "Blk0000001"), { kind: "unavailable" }, "it leaves exact search");
+  const audit = (await db.query("select actor_principal_id, action_type, reason_code from public.moderation_actions where link_id = $1", [linkId])).rows;
+  assert.deepEqual(audit, [{ actor_principal_id: "system:safety-screening", action_type: "note", reason_code: "safety_block" }]);
+  assert.equal(Number(await value(db, "select count(*) from public.notification_outbox where kind = 'safety_block'")), 1);
+  // A second blocked verdict is recorded but does not notify again.
+  assert.deepEqual(await recordCheck(db, linkId, "rescreen_report", "blocked"), { kind: "recorded", blocked: false });
+  assert.equal(Number(await value(db, "select count(*) from public.notification_outbox where kind = 'safety_block'")), 1);
+  assert.deepEqual(await due(db), [], "blocked links are never re-screened");
+  await assert.rejects(recordCheck(db, linkId, "rescreen_24h", "approved", "deterministic", "production"), /invalid safety check/);
+  await assert.rejects(recordCheck(db, linkId, "creation", "approved"), /invalid safety check/);
+});
+
+test("browser roles cannot use the safety tables or functions", async () => {
+  const db = await database();
+  const grants = (await db.query(
+    `select routine_name from information_schema.role_routine_grants
+     where routine_name in ('safety_denylist_match_v1','create_guest_link_v3','safety_rescreen_due_v1','record_safety_check_v1')
+       and grantee in ('anon', 'authenticated', 'PUBLIC')`,
+  )).rows;
+  assert.deepEqual(grants, []);
+  const tables = (await db.query(
+    `select table_name from information_schema.role_table_grants
+     where table_name in ('safety_denylist','safety_checks') and grantee in ('anon','authenticated','PUBLIC')`,
+  )).rows;
+  assert.deepEqual(tables, []);
 });
