@@ -981,6 +981,48 @@ paths:
         '401': { $ref: '#/components/responses/InternalUnauthorized' }
         '500': { $ref: '#/components/responses/InternalServerError' }
         '503': { $ref: '#/components/responses/InternalDependencyUnavailable' }
+  /api/v1/internal/safety/rescreen:
+    post:
+      tags: [Operations]
+      operationId: runSafetyRescreen
+      summary: Re-screen a bounded batch of links due after 24 hours or a new report
+      description: >-
+        Called hourly by the notifier Worker. A blocked verdict moves the link
+        to safety=blocked (no redirect, no discovery), writes an audit note, and
+        queues the founder notification. The first provider failure stops the
+        batch; remaining links stay due. The response carries counts only.
+      security:
+        - InternalServiceCredential: []
+      x-access-class: environment-service
+      x-idempotency: naturally-idempotent
+      x-rate-limit-class: operational-health
+      x-data-classification: operational
+      x-cache-behavior: no-store
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
+      responses:
+        '200':
+          description: The batch ran.
+          headers:
+            X-Request-ID: { $ref: '#/components/headers/RequestId' }
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [due, checked, blocked, stoppedOnProviderFailure]
+                properties:
+                  due: { type: integer, minimum: 0, maximum: 100 }
+                  checked: { type: integer, minimum: 0, maximum: 100 }
+                  blocked: { type: integer, minimum: 0, maximum: 100 }
+                  stoppedOnProviderFailure: { type: boolean }
+        '401': { $ref: '#/components/responses/InternalUnauthorized' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+        '503': { $ref: '#/components/responses/InternalDependencyUnavailable' }
   /api/v1/internal/health/live:
     get:
       tags: [Operations]
@@ -1558,8 +1600,14 @@ components:
       properties:
         name:
           type: string
-          enum: [router, environment, database, schema, redirectLookup, auditWrite]
+          enum: [router, environment, database, schema, redirectLookup, auditWrite, safety]
         status: { type: string, enum: [ready, not_ready] }
+        adapter:
+          type: string
+          enum: [real, deterministic, unavailable]
+          description: >-
+            Safety check only. Production is ready only with the real provider
+            (Google Web Risk) configured.
     LivenessResponse:
       type: object
       additionalProperties: false

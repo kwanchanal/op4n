@@ -2,7 +2,8 @@
 // reports and safety blocks"). Every 5 minutes it claims due outbox rows from
 // op4n-api, sends one plain-text digest through Cloudflare Email (send_email
 // binding, verified destination only), and completes the batch as sent or
-// failed. The digest contains short codes, reason categories, counts, and
+// failed. Every hour it also triggers safety re-screening (Order 47). The
+// digest contains short codes, reason categories, counts, and
 // times only: never a destination, report free text, or reporter data.
 
 import { createLogger } from "../../../supabase/functions/_shared/log.mjs";
@@ -63,12 +64,12 @@ export function buildMime({ from, to, subject, text, messageId, date }) {
   ].join("\r\n");
 }
 
-async function callInternal(env, fetchImpl, path, body) {
+async function callInternal(env, fetchImpl, path, body, timeoutMs = 5000) {
   const response = await fetchImpl(`${env.API_BASE_URL}${path}`, {
     method: "POST",
     headers: { Authorization: `Bearer ${env.INTERNAL_SERVICE_CREDENTIAL}`, "Content-Type": "application/json" },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) throw new Error(`${path} returned ${response.status}`);
   return response.json();
@@ -128,8 +129,31 @@ export async function runDailyCheck(env, {
   }
 }
 
+export const RESCREEN_CRON = "17 * * * *";
+
+// Hourly: ask op4n-api to re-screen links that are 24 hours old or newly
+// reported (Order 47). A block is queued in the outbox and reaches the founder
+// in the next 5-minute digest. A failure is logged; links stay due.
+export async function runRescreen(env, {
+  fetchImpl = fetch,
+  log = createLogger({ service: "notifier-worker", environment: env?.OP4N_ENVIRONMENT }),
+} = {}) {
+  try {
+    const summary = await callInternal(env, fetchImpl, "/api/v1/internal/safety/rescreen", {}, 25000);
+    log[summary.stoppedOnProviderFailure ? "error" : "info"]("safety_rescreen", { outcome: summary.stoppedOnProviderFailure ? "error" : "ok", ...summary });
+    return summary;
+  } catch (error) {
+    log.error("safety_rescreen_failed", { outcome: "error", reason: String(error?.message || error) });
+    return null;
+  }
+}
+
 export default {
   async scheduled(event, env, ctx) {
+    if (event?.cron === RESCREEN_CRON) {
+      ctx.waitUntil(runRescreen(env));
+      return;
+    }
     const { EmailMessage } = await import("cloudflare:email");
     ctx.waitUntil((async () => {
       if (event?.cron === DAILY_CHECK_CRON) await runDailyCheck(env);

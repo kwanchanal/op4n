@@ -5,14 +5,21 @@ const DETERMINISTIC_RATE_LIMIT_MODES = new Set(["deterministic", "deterministic-
 // Resolves which adapter kinds this process may use. Deterministic test
 // adapters are allowed only outside Production; any unknown or Production
 // deterministic value throws so the function fails closed at startup.
-export function resolveRuntimeModes({ environment, safetyMode, rateLimitMode }) {
+//
+// OP4N_SAFETY_MODE=web-risk selects the real provider (Order 47) in any
+// environment; it resolves to "real" only when the provider key is present,
+// otherwise to "unavailable", so readiness never reports a real adapter that
+// cannot run and creation fails closed.
+export function resolveRuntimeModes({ environment, safetyMode, rateLimitMode, safetyProviderConfigured = false }) {
   if (!ENVIRONMENTS.has(environment)) {
     throw new Error("OP4N_ENVIRONMENT must be local, staging, or production.");
   }
   const production = environment === "production";
 
   let safety = "unavailable";
-  if (safetyMode) {
+  if (safetyMode === "web-risk") {
+    safety = safetyProviderConfigured === true ? "real" : "unavailable";
+  } else if (safetyMode) {
     if (!DETERMINISTIC_SAFETY_MODES.has(safetyMode)) {
       throw new Error("OP4N_SAFETY_MODE has an unsupported value.");
     }

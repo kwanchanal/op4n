@@ -11,7 +11,7 @@ import { createLinkHandler } from "../../supabase/functions/_shared/create-link-
 import { createDestinationPolicy } from "../../supabase/functions/_shared/destination-policy.mjs";
 import {
   createClickHandler, createHealthHandlers, createNotificationClaimHandler, createNotificationCompleteHandler,
-  createOpsDailyCheckHandler, createRedirectLookupHandler,
+  createOpsDailyCheckHandler, createRedirectLookupHandler, createSafetyRescreenHandler,
 } from "../../supabase/functions/_shared/internal-handlers.mjs";
 import { createPublicReadHandlers } from "../../supabase/functions/_shared/public-read-handlers.mjs";
 import { clientAddress } from "../../supabase/functions/_shared/rate-limit.mjs";
@@ -33,6 +33,7 @@ test("every internal operation rejects a missing or wrong service credential bef
     claimFounderNotifications: ["POST", createNotificationClaimHandler({ credential: CREDENTIAL, persistence, environment: "staging" })],
     completeFounderNotifications: ["POST", createNotificationCompleteHandler({ credential: CREDENTIAL, persistence })],
     runOpsDailyCheck: ["POST", createOpsDailyCheckHandler({ credential: CREDENTIAL, persistence, environment: "staging" })],
+    runSafetyRescreen: ["POST", createSafetyRescreenHandler({ credential: CREDENTIAL, persistence, environment: "staging", safetyPort: persistence, safetyKind: "deterministic" })],
     ensureSyntheticLink: ["POST", health.ensureSynthetic],
     getEnvironmentLiveness: ["GET", health.live],
     getEnvironmentReadiness: ["GET", health.ready],

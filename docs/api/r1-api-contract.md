@@ -129,6 +129,7 @@ Order 6.
 | `POST /api/v1/internal/clicks` | Accept one post-response click event identity | Environment service | Required; event identity is the deduplication identity | `internal-analytics` | Operational/Protected | `no-store` |
 | `GET /api/v1/internal/health/live` | Prove the selected router process is responsive | Environment service | Not applicable | `operational-health` | Operational | `no-store` |
 | `GET /api/v1/internal/health/ready` | Prove environment identity and required dependencies are ready | Environment service | Not applicable | `operational-health` | Operational | `no-store` |
+| `POST /api/v1/internal/safety/rescreen` | Re-screen a bounded batch of links due 24 hours after creation or after a new report (Order 47) | Environment service | Naturally idempotent; each due trigger is recorded once | `operational-health` | Operational (counts only) | `no-store` |
 
 Canonical code or URL knowledge never grants Admin, ownership, internal, or
 service authority. Internal endpoints are not browser endpoints and return no
