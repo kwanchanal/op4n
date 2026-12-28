@@ -28,6 +28,7 @@ async function database() {
     ["202611270003_ops_alerts.sql", null],
     ["202611270004_r1_metrics.sql", null],
     ["202612280001_safety_screening.sql", null],
+    ["202612280002_latest_links_plan_statistics.sql", null],
   ]) {
     const sql = await migration(name);
     if (job) assert.match(sql, new RegExp(`cron\\.schedule\\(\\s*'${job}'`));
@@ -578,12 +579,17 @@ test("Latest Links uses the partial index with 10,000 links", async () => {
     select current_destination_id, id, 1, 'https://example.com/', md5(id::text), 'HMAC-SHA-256', 'v1', 'https://example.com', 'r1-safe-path-v1' from links;
     analyze;
   `);
-  await db.exec("set enable_seqscan = off");
-  const plan = (await db.query(`explain select cl.id from public.canonical_links cl
+  // The same predicate and order as list_public_links_v1, with the planner's
+  // default settings: the expression statistics must make it pick the index.
+  const plan = (await db.query(`explain select cl.id, cl.created_at from public.canonical_links cl
+    join public.issued_codes ic on ic.id = cl.issued_code_id
     where cl.lifecycle_state = 'active' and cl.safety_state = 'approved' and cl.visibility = 'public'
-    order by cl.created_at desc limit 100`)).rows.map((row) => Object.values(row)[0]).join("\n");
-  assert.match(plan, /canonical_links_public_latest_idx/);
-  await db.exec("reset enable_seqscan");
+      and coalesce(cl.discovery_override, cl.discovery_state) = 'eligible' and ic.status = 'issued'
+      and not exists (select 1 from public.moderation_cases mc
+        where mc.link_id = cl.id and mc.case_state <> 'closed' and mc.priority = 'S1')
+    order by cl.created_at desc, cl.id desc limit 100`)).rows.map((row) => Object.values(row)[0]).join("\n");
+  assert.match(plan, /Index Scan using canonical_links_public_latest_idx/);
+  assert.doesNotMatch(plan, /Seq Scan on canonical_links/);
   const durations = [];
   for (let run = 0; run < 20; run += 1) {
     const started = performance.now();
