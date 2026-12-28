@@ -1,0 +1,29 @@
+# Temporary: one-off Staging verification for Feature Inventory Orders 42, 43,
+# 44, and 50. Public endpoints only, no secrets. Lives on a verify/ branch only.
+name: Verify Staging (Orders 42-50)
+on:
+  push:
+    branches: ["verify/r1-orders-42-50"]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: "24.15.0"
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: API checks
+        run: node tests/verification/staging-api-check.mjs
+      - name: Wait out the creation rate-limit window
+        run: sleep 65
+      - name: Browser checks
+        run: OUT_DIR=verification-out node tests/verification/staging-ui-check.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: staging-verification
+          path: verification-out/
