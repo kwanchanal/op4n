@@ -43,8 +43,8 @@ enumerators); the founder (Admin); the redirect and notifier Workers
 | --- | --- | --- | --- |
 | TM-1 | A trailing-dot short host (`https://op4n.me./CODE`) passed the "no short links of short links" check, allowing redirect chains that hide the real destination | P1 | Fixed 2026-11-27 (server and browser), regression tests added |
 | TM-2 | Edge Function invocation budget exceeds Supabase Free at the R1 target load (availability, not confidentiality) | P1 | Handed to Order 95 capacity decision (`r1-quotas.md`) |
-| TM-3 | No real destination safety provider yet: Production readiness stays not-ready and creation fails closed until Order 47 ships | P0 for public launch | Open: blocks Order 95 by design |
-| TM-4 | Headless Firefox CI crash leaves five Firefox journeys to manual checks | P2 | Open (Order 89) |
+| TM-3 | No real destination safety provider yet: Production readiness stays not-ready and creation fails closed until Order 47 ships | P0 for public launch | Resolved 2026-12-29: Order 47 Done (Google Web Risk, verified on Staging) |
+| TM-4 | Headless Firefox CI crash leaves five Firefox journeys to manual checks | P2 | Fixed 2026-12-29: Playwright 1.66.1 Firefox build; all journeys run in Firefox |
 
 ## Accepted risks (founder sign-off required on the Order 94 card)
 

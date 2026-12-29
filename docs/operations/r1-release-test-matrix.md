@@ -59,15 +59,9 @@ Record results on the release's Feature Inventory card.
 
 ## Known issue: headless Firefox on CI
 
-Since 2026-11-26, headless Firefox's content process crashes ("Page crashed")
-on Linux GitHub runners during the interactive journeys on index.html and
-latest.html. Diagnostic runs showed the same steps (fill, typing, axe scans)
-pass in isolated contexts. Disabling trace screenshots, GPU compositing,
-backdrop-filter, and parallel workers did not help. Chromium and WebKit pass
-everything.
-
-Until it is resolved, the Firefox project skips the journeys tagged
-`@firefox-ci-crash` and still runs the keyboard, legal-page, and responsive
-journeys. Run those five journeys by hand in desktop Firefox before each
-release and record the result. Order 89 stays in Review until Firefox runs
-the full suite in CI.
+From 2026-11-26 to 2026-12-29, Firefox's content process crashed ("Page
+crashed", signal 11) during five interactive journeys once axe had run on the
+page. It reproduced locally on macOS too, so it was a bug in the Firefox build
+shipped with Playwright 1.65.1, not the runners. Playwright 1.66.1 fixes it, and
+Firefox now runs every journey in CI. If a crash returns after a Playwright
+upgrade, reproduce it locally before changing the pages.
