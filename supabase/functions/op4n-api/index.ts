@@ -190,7 +190,7 @@ const handlers = {
     environment,
     safetyPort: configuredSafetyPort,
     safetyKind: runtimeModes.safety,
-    batchLimit: Number(Deno.env.get("OP4N_RESCREEN_BATCH") || 20),
+    batchLimit: Number(Deno.env.get("OP4N_RESCREEN_BATCH") || 1),
     timeoutMs: TIMEOUTS.SAFETY_MS,
     log: (event: string, fields: Record<string, unknown>) =>
       logger[event.endsWith("_failed") ? "error" : "warn"](event, { ...fields, outcome: event.endsWith("_failed") ? "error" : "blocked" }),

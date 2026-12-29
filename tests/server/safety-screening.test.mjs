@@ -184,7 +184,7 @@ test("re-screen: unavailable safety, Production without the real provider, and d
 });
 
 test("re-screen: the batch is bounded to 1..100 and the route is internal", async () => {
-  for (const [input, expected] of [[undefined, 20], [5, 5], [0, 20], [1000, 100]]) {
+  for (const [input, expected] of [[undefined, 1], [5, 5], [0, 1], [1000, 100]]) {
     const harness = rescreen({ due: [], batchLimit: input });
     await harness.call();
     assert.equal(harness.persistence.limit, expected);
@@ -192,10 +192,10 @@ test("re-screen: the batch is bounded to 1..100 and the route is internal", asyn
   assert.equal(routeOperation("/functions/v1/op4n-api/api/v1/internal/safety/rescreen", "POST"), "runSafetyRescreen");
 });
 
-test("notifier: the hourly cron calls re-screen once, logs counts, and never throws", async () => {
-  assert.equal(RESCREEN_CRON, "17 * * * *");
+test("notifier: the 2-minute cron calls re-screen once, logs counts, and never throws", async () => {
+  assert.equal(RESCREEN_CRON, "*/2 * * * *");
   const toml = await readFile(new URL("../../workers/notifier/wrangler.toml", import.meta.url), "utf8");
-  assert.match(toml, /crons = \[[^\]]*"17 \* \* \* \*"/);
+  assert.match(toml, /crons = \[[^\]]*"\*\/2 \* \* \* \*"/);
   const env = { API_BASE_URL: "https://api.test/functions/v1/op4n-api", INTERNAL_SERVICE_CREDENTIAL: "c".repeat(40), OP4N_ENVIRONMENT: "staging" };
   const calls = [];
   const logs = [];

@@ -2,7 +2,7 @@
 // reports and safety blocks"). Every 5 minutes it claims due outbox rows from
 // op4n-api, sends one plain-text digest through Cloudflare Email (send_email
 // binding, verified destination only), and completes the batch as sent or
-// failed. Every hour it also triggers safety re-screening (Order 47). The
+// failed. Every 2 minutes it also triggers safety re-screening (Order 47). The
 // digest contains short codes, reason categories, counts, and
 // times only: never a destination, report free text, or reporter data.
 
@@ -129,10 +129,13 @@ export async function runDailyCheck(env, {
   }
 }
 
-export const RESCREEN_CRON = "17 * * * *";
+export const RESCREEN_CRON = "*/2 * * * *";
 
-// Hourly: ask op4n-api to re-screen links that are 24 hours old or newly
-// reported (Order 47). A block is queued in the outbox and reaches the founder
+// Every 2 minutes: ask op4n-api to re-screen one link (OP4N_RESCREEN_BATCH,
+// default 1) that is 24 hours old or newly reported (Order 47). The Google
+// Cloud quota is 2 uris.search calls per minute (2,880/day, below the free
+// 100,000/month); pacing one check every 2 minutes (720/day) leaves the rest
+// for creation instead of spending a burst that the quota would reject. A block is queued in the outbox and reaches the founder
 // in the next 5-minute digest. A failure is logged; links stay due.
 export async function runRescreen(env, {
   fetchImpl = fetch,

@@ -362,7 +362,7 @@ export function createOpsDailyCheckHandler({ credential, persistence, environmen
   };
 }
 
-// POST /api/v1/internal/safety/rescreen (runSafetyRescreen): called hourly by
+// POST /api/v1/internal/safety/rescreen (runSafetyRescreen): called every 2 minutes by
 // the notifier Worker (Order 47). Re-checks a small batch of links that are
 // 24 hours old or newly reported. A blocked verdict stops the link's redirect
 // and discovery and queues the founder notification (record_safety_check_v1).
@@ -375,12 +375,12 @@ export function createSafetyRescreenHandler({
   environment,
   safetyPort,
   safetyKind,
-  batchLimit = 20,
+  batchLimit = 1,
   timeoutMs = 3000,
   log = () => {},
   requestId = () => crypto.randomUUID(),
 }) {
-  const limit = Math.max(1, Math.min(100, Number(batchLimit) || 20));
+  const limit = Math.max(1, Math.min(100, Number(batchLimit) || 1));
   return async function handleSafetyRescreen(request) {
     const id = requestId();
     const denied = authorize(request, credential, id, "POST");
