@@ -16,6 +16,8 @@ import {
   screeningUri,
   WEB_RISK_ENDPOINT,
   withPlatformDenylist,
+  withProviderBudget,
+  withVerdictCache,
 } from "../../supabase/functions/_shared/safety-port.mjs";
 import { RESCREEN_CRON, runRescreen } from "../../workers/notifier/src/index.mjs";
 
@@ -125,6 +127,64 @@ test("configured port: real uses Web Risk behind the denylist; unavailable never
   assert.equal((await staging.decide({ destinationUrl: "https://bad.example/" })).decision, "blocked");
   assert.equal((await staging.decide({ destinationUrl: "https://good.example/" })).provider, "deterministic");
   assert.equal((await createConfiguredSafetyPort({ safetyKind: "unavailable", isDenylisted: async () => false }).decide({ destinationUrl: "https://x.example/" })).decision, "unavailable");
+});
+
+test("budget: each provider call consumes the daily budget; an exhausted or failing counter fails closed without calling Google", async () => {
+  let fetched = 0;
+  const provider = { decide: async () => { fetched += 1; return { decision: "approved", provider: "google-web-risk", policyVersion: SAFETY_POLICY_VERSION }; } };
+  let consumed = 0;
+  const allowed = withProviderBudget(provider, { consume: async () => { consumed += 1; return { decision: "allowed" }; } });
+  assert.equal((await allowed.decide({ destinationUrl: "https://a.example/" })).decision, "approved");
+  assert.equal(consumed, 1);
+  const limited = withProviderBudget(provider, { consume: async () => ({ decision: "limited" }) });
+  await assert.rejects(limited.decide({ destinationUrl: "https://a.example/" }), /daily budget/);
+  const broken = withProviderBudget(provider, { consume: async () => { throw new Error("db"); } });
+  await assert.rejects(broken.decide({ destinationUrl: "https://a.example/" }), /db/);
+  assert.equal(fetched, 1, "Google is called only when the budget allowed it");
+});
+
+test("verdict cache: a hit skips the provider; a miss stores only Web Risk verdicts under the hash of the screening URI", async () => {
+  const store = new Map();
+  const cache = {
+    get: async (key) => store.get(key) ?? null,
+    put: async (key, value, ttl) => { assert.equal(ttl, 86400); store.set(key, value); },
+  };
+  let fetched = 0;
+  const google = { decide: async () => { fetched += 1; return { decision: "blocked", provider: "google-web-risk", policyVersion: SAFETY_POLICY_VERSION }; } };
+  const port = withVerdictCache(google, cache);
+  assert.equal((await port.decide({ destinationUrl: "https://bad.example/x#one" })).decision, "blocked");
+  assert.equal((await port.decide({ destinationUrl: "https://bad.example/x#two" })).decision, "blocked", "the fragment is not part of the key");
+  assert.equal(fetched, 1);
+  const [key] = store.keys();
+  assert.match(key, /^[0-9a-f]{64}$/, "only a SHA-256 is stored, never the URL");
+  const deterministic = withVerdictCache(deterministicSafetyPort("approved"), cache);
+  await deterministic.decide({ destinationUrl: "https://other.example/" });
+  assert.equal(store.size, 1, "non-provider verdicts are never cached");
+  const failing = withVerdictCache(google, { get: async () => { throw new Error("db"); }, put: cache.put });
+  await assert.rejects(failing.decide({ destinationUrl: "https://bad.example/x" }), /db/);
+});
+
+test("configured port: the denylist wins over a cached verdict, and re-screening (no cache) always asks Google", async () => {
+  const store = new Map();
+  const verdictCache = { get: async (key) => store.get(key) ?? null, put: async (key, value) => { store.set(key, value); } };
+  let fetched = 0;
+  const denied = new Set();
+  const options = {
+    safetyKind: "real", apiKey: KEY,
+    isDenylisted: async (host) => denied.has(host),
+    consumeBudget: async () => ({ decision: "allowed" }),
+    fetchImpl: async () => { fetched += 1; return Response.json({}); },
+  };
+  const creation = createConfiguredSafetyPort({ ...options, verdictCache });
+  const rescreenPort = createConfiguredSafetyPort(options);
+  assert.equal((await creation.decide({ destinationUrl: "https://site.example/" })).decision, "approved");
+  assert.equal((await creation.decide({ destinationUrl: "https://site.example/" })).decision, "approved");
+  assert.equal(fetched, 1, "the second creation used the cache");
+  denied.add("site.example");
+  assert.equal((await creation.decide({ destinationUrl: "https://site.example/" })).provider, "platform-denylist");
+  denied.clear();
+  await rescreenPort.decide({ destinationUrl: "https://site.example/" });
+  assert.equal(fetched, 2, "re-screening asked Google again");
 });
 
 function rescreen({ due, decide, record, environment = "staging", safetyKind = "deterministic", batchLimit } = {}) {

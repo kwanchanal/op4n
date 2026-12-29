@@ -49,7 +49,9 @@ test.describe("create, copy, and open", () => {
     await visit(page, "/index.html");
     await expectAccessible(page, "creation page");
     await expect(page.getByText("Guest links are public and read-only")).toBeVisible();
-    await makeLink(page, `https://example.com/e2e-${Date.now()}?utm=1#frag`, "E2E link");
+    // A fixed destination: on Staging, Web Risk verdicts are cached for 24 hours,
+    // so repeated runs do not spend the provider quota.
+    await makeLink(page, "https://example.com/e2e?utm=1#frag", "E2E link");
     await expect(page.locator("#formStatus")).toContainText("Short link created");
     const card = page.locator(".public-link-card", { has: page.locator(".link-title", { hasText: "E2E link" }) });
     await expect(card).toHaveCount(1);

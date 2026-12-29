@@ -353,7 +353,9 @@ async function run() {
         "X-Forwarded-For": `203.0.113.${attempt + 10}`,
         "X-Real-IP": `203.0.113.${attempt + 10}`,
       },
-      body: JSON.stringify({ destinationUrl: `${SMOKE_DESTINATION}/burst-${attempt}`, title: "Rate-limit smoke" }),
+      // One destination for the whole burst: with Web Risk on, creation reuses the
+      // cached verdict, so the burst exercises the limiter, not the provider quota.
+      body: JSON.stringify({ destinationUrl: SMOKE_DESTINATION, title: "Rate-limit smoke" }),
     });
     await response.body?.cancel();
     if (response.status === 429) limitedResponse = response;
