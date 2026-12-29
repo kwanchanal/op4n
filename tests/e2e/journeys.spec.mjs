@@ -45,14 +45,16 @@ async function makeLink(page, url, title = "") {
 }
 
 test.describe("create, copy, and open", () => {
-  test("a Guest creates a link and sees the public, read-only card @firefox-ci-crash", async ({ page }) => {
+  test("a Guest creates a link and sees the public, read-only card", async ({ page }) => {
     await visit(page, "/index.html");
     await expectAccessible(page, "creation page");
     await expect(page.getByText("Guest links are public and read-only")).toBeVisible();
     // A fixed destination: on Staging, Web Risk verdicts are cached for 24 hours,
     // so repeated runs do not spend the provider quota.
     await makeLink(page, "https://example.com/e2e?utm=1#frag", "E2E link");
-    await expect(page.locator("#formStatus")).toContainText("Short link created");
+    // The first creation after a Staging deploy includes a cold start and the
+    // Web Risk check (3 s timeout), so it can exceed the default 5 s.
+    await expect(page.locator("#formStatus")).toContainText("Short link created", { timeout: 15_000 });
     const card = page.locator(".public-link-card", { has: page.locator(".link-title", { hasText: "E2E link" }) });
     await expect(card).toHaveCount(1);
     await expect(card.locator('[data-access="registered-preview"]').first()).toHaveAttribute("aria-label", /Registered to unlock/);
@@ -73,7 +75,7 @@ test.describe("create, copy, and open", () => {
     await expect(page.locator("#formStatus")).toContainText(/created|limit/i);
   });
 
-  test("invalid destinations are rejected in place and input is kept @firefox-ci-crash", async ({ page }) => {
+  test("invalid destinations are rejected in place and input is kept", async ({ page }) => {
     await visit(page, "/index.html");
     await makeLink(page, "ftp://example.com/file");
     await expect(page.locator("#linkUrlError")).not.toBeEmpty();
@@ -85,7 +87,7 @@ test.describe("create, copy, and open", () => {
 test.describe("mock-only error states", () => {
   test.skip(STAGING, "scenario parameters exist only with the mock adapter");
 
-  test("rate limit explains the wait and keeps input @firefox-ci-crash", async ({ page }) => {
+  test("rate limit explains the wait and keeps input", async ({ page }) => {
     await visit(page, "/index.html?create=rate-limit");
     await makeLink(page, "https://example.com/limited");
     await expect(page.locator("#formStatus")).toContainText("reached the limit");
@@ -113,7 +115,7 @@ test.describe("mock-only error states", () => {
     }
   });
 
-  test("search result, no result, unavailable, error, and 429 states @firefox-ci-crash", async ({ page }) => {
+  test("search result, no result, unavailable, error, and 429 states", async ({ page }) => {
     await visit(page, "/latest.html");
     const search = async (value) => {
       await page.getByLabel("Find a link by short URL or code").fill(value);
@@ -148,7 +150,7 @@ test.describe("mock-only error states", () => {
 });
 
 test.describe("discovery and legal pages", () => {
-  test("Latest Links lists cards and is reachable from navigation @firefox-ci-crash", async ({ page }) => {
+  test("Latest Links lists cards and is reachable from navigation", async ({ page }) => {
     await visit(page, "/index.html");
     await page.getByRole("link", { name: /See All Created Links/ }).first().click({ force: true });
     await expect(page).toHaveURL(/latest/);
