@@ -987,7 +987,7 @@ paths:
       operationId: runSafetyRescreen
       summary: Re-screen a bounded batch of links due after 24 hours or a new report
       description: >-
-        Called hourly by the notifier Worker. A blocked verdict moves the link
+        Called every 2 minutes by the notifier Worker. A blocked verdict moves the link
         to safety=blocked (no redirect, no discovery), writes an audit note, and
         queues the founder notification. The first provider failure stops the
         batch; remaining links stay due. The response carries counts only.
