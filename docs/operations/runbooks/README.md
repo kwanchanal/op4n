@@ -19,6 +19,8 @@ responder. Alerts and user reports arrive at support@op4n.com.
 Run in the Supabase SQL Editor of the affected project. Each change needs a
 new reason and is written to `feature_flag_audit`. Redirects never read these
 flags, so valid short links keep working.
+The API caches flags for 30 seconds per instance, so allow up to a minute
+before checking that a surface has paused or resumed (rehearsed 2026-12-29).
 
 ```sql
 -- Pause one surface: guest_creation | latest_links | public_search | public_reports
