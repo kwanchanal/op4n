@@ -51,6 +51,23 @@ export function createPostgrestPersistence({ supabaseUrl, secretKey, fetchImpl =
     async isDenylisted(host) {
       return (await callRpc("safety_denylist_match_v1", { p_host: host })) === true;
     },
+    async getSafetyVerdict(input) {
+      return callRpc("safety_verdict_cache_get_v1", {
+        p_environment: input.environment,
+        p_uri_hash: input.uriHash,
+        p_policy_version: input.policyVersion,
+      });
+    },
+    async putSafetyVerdict(input) {
+      return callRpc("safety_verdict_cache_put_v1", {
+        p_environment: input.environment,
+        p_uri_hash: input.uriHash,
+        p_verdict: input.verdict,
+        p_provider: input.provider,
+        p_policy_version: input.policyVersion,
+        p_ttl_seconds: input.ttlSeconds,
+      });
+    },
     async safetyRescreenDue(input) {
       return callRpc("safety_rescreen_due_v1", { p_limit: input.limit });
     },

@@ -110,10 +110,55 @@ export function withPlatformDenylist(port, { isDenylisted }) {
 // `safetyKind` comes from resolveRuntimeModes, which already refuses
 // deterministic modes in Production and reports "real" only when the
 // provider key is configured.
-export function createConfiguredSafetyPort({ safetyKind, apiKey, fetchImpl, timeoutMs, isDenylisted }) {
+export const SAFETY_CACHE_TTL_SECONDS = 24 * 60 * 60;
+
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// Counts every provider call against a daily budget held in Postgres (one
+// global counter per environment and UTC day). Google's per-minute quota
+// tolerates short bursts, so this exact counter is what bounds the month. An
+// exhausted budget or a counter failure throws, so screening fails closed.
+export function withProviderBudget(port, { consume }) {
+  return Object.freeze({
+    async decide(input) {
+      const result = await consume();
+      if (result?.decision !== "allowed") throw new Error("safety provider daily budget reached");
+      return port.decide(input);
+    },
+  });
+}
+
+// Reuses a provider verdict for the same screening URI (fragment removed,
+// private destinations reduced to their origin) for 24 hours, keyed by its
+// SHA-256. Used for creation only: re-screening always asks the provider.
+export function withVerdictCache(port, { get, put, ttlSeconds = SAFETY_CACHE_TTL_SECONDS }) {
+  return Object.freeze({
+    async decide(input) {
+      const key = await sha256Hex(screeningUri(input.destinationUrl));
+      const cached = await get(key);
+      if (cached && (cached.decision === "approved" || cached.decision === "blocked")) {
+        return verdict(cached.decision, cached.provider);
+      }
+      const fresh = await port.decide(input);
+      if (fresh.provider === "google-web-risk") await put(key, fresh, ttlSeconds);
+      return fresh;
+    },
+  });
+}
+
+// Real screening: denylist -> (creation only) verdict cache -> daily budget ->
+// Web Risk. The denylist runs first so a new entry wins over a cached verdict.
+export function createConfiguredSafetyPort({
+  safetyKind, apiKey, fetchImpl, timeoutMs, isDenylisted, consumeBudget, verdictCache,
+}) {
   let port;
   if (safetyKind === "real") {
     port = createWebRiskSafetyPort({ apiKey, fetchImpl, timeoutMs });
+    if (typeof consumeBudget === "function") port = withProviderBudget(port, { consume: consumeBudget });
+    if (verdictCache) port = withVerdictCache(port, verdictCache);
   } else if (safetyKind === "deterministic") {
     port = deterministicSafetyPort("approved");
   } else {

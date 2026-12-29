@@ -25,7 +25,7 @@ import { TIMEOUTS } from "../_shared/timeouts.mjs";
 import { routeOperation } from "../_shared/router.mjs";
 import { createPostgrestPersistence } from "../_shared/postgrest-persistence.mjs";
 import { resolveRuntimeModes } from "../_shared/runtime-modes.mjs";
-import { createConfiguredSafetyPort } from "../_shared/safety-port.mjs";
+import { createConfiguredSafetyPort, SAFETY_POLICY_VERSION } from "../_shared/safety-port.mjs";
 
 const environment = Deno.env.get("OP4N_ENVIRONMENT") || "local";
 // Throws at startup for an unknown environment or a deterministic adapter in
@@ -68,12 +68,49 @@ const persistence = createPostgrestPersistence({
 const internalCredential = Deno.env.get("INTERNAL_SERVICE_CREDENTIAL");
 // Order 47: Web Risk (or deterministic outside Production) behind the
 // platform denylist. A denylist read failure throws, so screening fails closed.
-const configuredSafetyPort = createConfiguredSafetyPort({
+// Every Web Risk call also consumes one unit of a daily budget in Postgres
+// (OP4N_SAFETY_DAILY_BUDGET; defaults keep Staging + Production under the
+// 100,000/month free tier). Creation reuses a verdict for 24 hours.
+const DEFAULT_SAFETY_DAILY_BUDGET: Record<string, number> = { production: 2500, staging: 300, local: 50 };
+const safetyDailyBudget = Math.max(
+  1,
+  Number(Deno.env.get("OP4N_SAFETY_DAILY_BUDGET")) || DEFAULT_SAFETY_DAILY_BUDGET[environment] || 50,
+);
+const consumeSafetyBudget = async () => {
+  const result = await persistence.consumeRateLimit({
+    environment,
+    limitClass: "safety-provider",
+    identity: "global",
+    windows: [{ seconds: 86400, limit: safetyDailyBudget }],
+  });
+  if (result?.decision !== "allowed") logger.error("safety_budget_exhausted", { outcome: "error", limit: safetyDailyBudget });
+  return result;
+};
+const safetyPortOptions = {
   safetyKind: runtimeModes.safety,
   apiKey: Deno.env.get("OP4N_SAFETY_PROVIDER_KEY"),
   timeoutMs: TIMEOUTS.SAFETY_MS,
   isDenylisted: (host: string) => persistence.isDenylisted(host),
+  consumeBudget: consumeSafetyBudget,
+};
+const configuredSafetyPort = createConfiguredSafetyPort({
+  ...safetyPortOptions,
+  verdictCache: {
+    get: (uriHash: string) =>
+      persistence.getSafetyVerdict({ environment, uriHash, policyVersion: SAFETY_POLICY_VERSION }),
+    put: (uriHash: string, verdict: { decision: string; provider: string; policyVersion: string }, ttlSeconds: number) =>
+      persistence.putSafetyVerdict({
+        environment,
+        uriHash,
+        verdict: verdict.decision,
+        provider: verdict.provider,
+        policyVersion: verdict.policyVersion,
+        ttlSeconds,
+      }),
+  },
 });
+// Re-screening must ask the provider again, so it skips the verdict cache.
+const rescreenSafetyPort = createConfiguredSafetyPort(safetyPortOptions);
 const hmacBytes = new TextEncoder().encode(hmacMaterial || "");
 
 // The Postgres limiter derives its daily identity key from the destination
@@ -188,7 +225,7 @@ const handlers = {
     credential: internalCredential,
     persistence,
     environment,
-    safetyPort: configuredSafetyPort,
+    safetyPort: rescreenSafetyPort,
     safetyKind: runtimeModes.safety,
     batchLimit: Number(Deno.env.get("OP4N_RESCREEN_BATCH") || 1),
     timeoutMs: TIMEOUTS.SAFETY_MS,

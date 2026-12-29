@@ -49,6 +49,20 @@ not processed; creation then fails closed (503 "try again") and re-screening
 waits for its next run. Re-screening uses at most 720 calls/day (one every 2
 minutes), which leaves at least one call per minute for creation.
 
+Two controls in our own code sit in front of Google:
+
+- **Daily budget (exact):** every Web Risk call first consumes one unit of a
+  global counter per environment and UTC day (`rate_limit_counters`, class
+  `safety-provider`, identity `global`). Defaults: Production 2,500, Staging
+  300 (`OP4N_SAFETY_DAILY_BUDGET` overrides). Together that is at most 2,800
+  calls a day, 86,800 in a 31-day month, regardless of how Google treats short
+  bursts. An exhausted budget logs `safety_budget_exhausted` and creation fails
+  closed (503) until 00:00 UTC; existing links keep redirecting.
+- **Verdict cache (creation only):** a Web Risk verdict is reused for 24 hours
+  for the same screening URI (stored as its SHA-256 in `safety_verdict_cache`),
+  so repeated creations of one destination cost one call. Re-screening never
+  uses the cache, and the denylist is checked before it.
+
 Budgets only send alerts; they do not stop spending, and Google's enforced
 spend caps do not cover Web Risk (only Cloud Run, Cloud Run Functions, Gemini
 API and Vertex AI as of 2026-12-29). The quota is the cost control.

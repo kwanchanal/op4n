@@ -29,6 +29,7 @@ async function database() {
     ["202611270004_r1_metrics.sql", null],
     ["202612280001_safety_screening.sql", null],
     ["202612280002_latest_links_plan_statistics.sql", null],
+    ["202612290001_safety_verdict_cache.sql", "op4n_purge_safety_verdict_cache"],
   ]) {
     const sql = await migration(name);
     if (job) assert.match(sql, new RegExp(`cron\\.schedule\\(\\s*'${job}'`));
@@ -775,4 +776,36 @@ test("browser roles cannot use the safety tables or functions", async () => {
      where table_name in ('safety_denylist','safety_checks') and grantee in ('anon','authenticated','PUBLIC')`,
   )).rows;
   assert.deepEqual(tables, []);
+});
+
+test("verdict cache: unexpired verdicts under the same policy are returned; bad input is refused; browsers cannot reach it", async () => {
+  const db = await database();
+  const hash = "a".repeat(64);
+  const get = (policy = "r1-safety-v1", environment = "staging") =>
+    value(db, "select public.safety_verdict_cache_get_v1($1, $2, $3)", [environment, hash, policy]);
+  assert.equal(await get(), null);
+  await db.query("select public.safety_verdict_cache_put_v1('staging', $1, 'blocked', 'google-web-risk', 'r1-safety-v1', 86400)", [hash]);
+  assert.deepEqual(await get(), { decision: "blocked", provider: "google-web-risk", policyVersion: "r1-safety-v1" });
+  assert.equal(await get("r1-safety-v2"), null, "a new policy version ignores old verdicts");
+  assert.equal(await get("r1-safety-v1", "production"), null, "environments are separate");
+  await db.query("select public.safety_verdict_cache_put_v1('staging', $1, 'approved', 'google-web-risk', 'r1-safety-v1', 60)", [hash]);
+  assert.equal((await get()).decision, "approved", "a newer verdict replaces the old one");
+  await db.query("update public.safety_verdict_cache set checked_at = now() - interval '2 days', expires_at = now() - interval '1 second'");
+  assert.equal(await get(), null, "expired verdicts are not returned");
+  assert.equal(Number(await value(db, "select public.purge_safety_verdict_cache_v1()")), 1);
+  await assert.rejects(db.query("select public.safety_verdict_cache_put_v1('staging', $1, 'approved', 'google-web-risk', 'r1-safety-v1', 10)", [hash]), /ttl/);
+  await assert.rejects(db.query("select public.safety_verdict_cache_put_v1('staging', 'not-a-hash', 'approved', 'google-web-risk', 'r1-safety-v1', 60)"));
+  await assert.rejects(db.query("select public.safety_verdict_cache_put_v1('staging', $1, 'approved', 'deterministic', 'r1-safety-v1', 60)", [hash]));
+  const grants = (await db.query(
+    `select routine_name from information_schema.role_routine_grants
+     where routine_name like '%safety_verdict_cache%' and grantee in ('anon', 'authenticated', 'PUBLIC')`,
+  )).rows;
+  assert.deepEqual(grants, []);
+});
+
+test("safety budget: the global daily counter allows exactly the budget, then limits", async () => {
+  const db = await database();
+  const consume = async () => (await value(db,
+    "select public.consume_rate_limit_v1('staging', 'safety-provider', 'global', '[{\"seconds\": 86400, \"limit\": 3}]'::jsonb)")).decision;
+  assert.deepEqual([await consume(), await consume(), await consume(), await consume()], ["allowed", "allowed", "allowed", "limited"]);
 });
