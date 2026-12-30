@@ -31,7 +31,11 @@ Environment (required reviewer: founder; deployment branch: `main` only) and
 the Staging Supabase project and Cloudflare credentials. The reviewed
 `.github/workflows/deploy-staging.yml` is the only workflow allowed to bind an
 Environment or reference secrets; see [Staging deploy](#staging-deploy).
-Production deployment remains blocked until the R1 production cutover card.
+
+**Production activation (Order 95).** `.github/workflows/deploy-production.yml`
+is the second and last workflow allowed to bind an Environment; see
+[Production deploy](#production-deploy). It promotes only a release that a
+successful Staging deploy already carried.
 
 ## Quality-gate flow
 
@@ -80,7 +84,7 @@ identifier, request body, or protected destination.
 | CI | PR, push to `main`, manual | `contents: read` | No Environment, provider, Staging, or Production secret | Same PR/ref may cancel an obsolete CI run. |
 | Deployment readiness | Manual only | `contents: read` | No Environment or secret; no provider operation | One target readiness run at a time; `cancel-in-progress: false`. |
 | Staging deploy | Manual only (`workflow_dispatch`) | `contents: read`; secrets only in the job bound to the protected `staging` Environment | Credential-free verify job first; Staging-named, Singapore, healthy project preflight; Production origin refusal smoke | `deploy-staging` group; `cancel-in-progress: false`. |
-| Future Production promotion | Not enabled | Minimum reviewed permissions plus only Production Environment credentials | Exact Production target after founder approval | Queue; never cancel an in-progress deployment. |
+| Production deploy | Manual only (`workflow_dispatch`) | `contents: read`; the credential-free verify job adds `actions: read` to find the Staging run; secrets only in the job bound to the protected `production` Environment | Staging evidence for the exact SHA and digest (≤ 7 days); Production-named, Singapore, healthy project preflight; Web Risk key required; read-only Production smoke | `deploy-production` group; `cancel-in-progress: false`. |
 
 Every external Action is pinned to a reviewed 40-character commit SHA with a
 version comment. Checkout does not persist the GitHub credential. CI must never
@@ -249,6 +253,99 @@ back the Worker in Cloudflare → Workers & Pages → `op4n-redirect-staging` �
 Deployments.
 Database — migrations are forward-only; follow Order 5 for any corrective
 migration. Each rollback re-runs the Staging smoke.
+
+## Production deploy
+
+`.github/workflows/deploy-production.yml` promotes one release to Production.
+Inputs: the full release SHA, its artifact digest, and `cutover_complete`
+(whether `op4n.com` and `op4n.me` already point at Cloudflare).
+
+1. **verify-candidate** (no Environment, no secrets, `actions: read`):
+   validates the inputs, then requires a successful "R1 Staging deploy" run
+   whose name is exactly `Staging deploy <sha> <digest>` and that finished
+   within 7 days. The Staging workflow sets that name from its own inputs, and
+   a Staging run itself needs founder approval, so the name is trustworthy
+   evidence. It then checks out the SHA, proves it is on `main`, re-runs every
+   credential-free gate, and rebuilds the artifact to compare the digest.
+2. **deploy-production** (Environment `production`, waits for founder
+   approval): rebuilds and re-verifies the artifact, then:
+   1. refuses to start unless `INTERNAL_SERVICE_CREDENTIAL` (≥ 32 characters),
+      `SAFETY_PROVIDER_KEY` (Google Web Risk), `NOTIFY_DESTINATION_EMAIL`, and
+      `FOUNDER_SUBJECT_ALLOWLIST` are all present — Production never runs a
+      deterministic safety mode;
+   2. `DEPLOY_TARGET=production node tests/staging-preflight.mjs` requires an
+      `ACTIVE_HEALTHY`, Singapore project whose name says Production and not
+      Staging, test, or dev;
+   3. `supabase db push`, function secrets (`OP4N_ENVIRONMENT=production`,
+      `OP4N_SAFETY_MODE=web-risk`, `OP4N_RATE_LIMIT_MODE=postgres`,
+      `OP4N_CONFIG_VERSION=production-r1`), and `supabase functions deploy`;
+   4. `wrangler deploy --env production` for the redirect Worker (route
+      `op4n.me/*`) and the notifier Worker (`notify@op4n.com`, two Cron
+      Triggers), each with its Worker secrets;
+   5. the Production runtime config (`environment: "production"`,
+      `shortLinkHost: "op4n.me"`) and `_headers` from `tests/site-headers.mjs`
+      (enforced CSP, staged HSTS, no `noindex`);
+   6. `wrangler pages deploy` to the `op4n-production` Pages project; the
+      committed `robots.txt` and `sitemap.xml` are served unchanged;
+   7. `tests/production-smoke.mjs`, which is read-only (no link, no report):
+      runtime config, security headers, robots, `security.txt`, excluded
+      Discover/Showcase paths, exact CORS for `https://op4n.com` and refusal of
+      the Staging origin, Latest Links served or paused by its kill switch,
+      unknown lookup, Admin gate, disabled sign-up, health, and the synthetic
+      link. Before the cutover it checks the frontend on
+      `op4n-production.pages.dev` and prints `SKIPPED` for the `op4n.me` and
+      HTTP→HTTPS checks; with `cutover_complete=true` it runs all of them on
+      the canonical hosts.
+
+**Security headers (card 9).** `tests/site-headers.mjs` builds the CSP from
+the artifact: inline `<style>` blocks are allowed by SHA-256 hash, so there is
+no `unsafe-inline` or `unsafe-eval`. Staging sends it as
+`Content-Security-Policy-Report-Only` (check the browser console on every page
+before a Production deploy); Production enforces it. HSTS starts at
+`max-age=300` with no `includeSubDomains` or `preload`. The `production`
+Environment variables `CSP_MODE=report-only` and `HSTS_MAX_AGE` change either
+without a code change (redeploy the same release). Raising HSTS (for example to
+1 day, then 1 year) is a founder decision after the rollback rehearsal;
+`includeSubDomains` and `preload` need a separate founder approval.
+
+**Founder one-time setup before the first Production deploy:**
+
+1. Supabase: create the Production project (Free, Singapore) with a name that
+   contains `production`; in Authentication, turn off public sign-up, create the
+   founder Admin user, and set the Site URL to `https://op4n.com`.
+2. GitHub → Settings → Environments → `production`: required reviewer =
+   founder, deployment branch = `main` only. Secrets: `SUPABASE_ACCESS_TOKEN`,
+   `SUPABASE_PROJECT_REF`, `SUPABASE_DB_PASSWORD`, `SUPABASE_SECRET_KEY`,
+   `DESTINATION_FINGERPRINT_HMAC_KEY_CURRENT` (new value, `openssl rand -hex
+   32`, never the Staging key), `DESTINATION_FINGERPRINT_HMAC_VERSION_CURRENT`,
+   `INTERNAL_SERVICE_CREDENTIAL` (new value), `SAFETY_PROVIDER_KEY`,
+   `NOTIFY_DESTINATION_EMAIL`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`.
+   Variable: `FOUNDER_SUBJECT_ALLOWLIST` (the Production Admin user's UUID).
+3. Google Web Risk: a Production key restricted to the Web Risk API. The
+   project quota cap (3,000 `uris.search`/day) covers Staging's 300/day budget
+   plus Production's 2,500/day budget; the $1 budget alert stays.
+
+**Cutover (after a green pre-cutover deploy):**
+
+1. Cloudflare Pages → `op4n-production` → Custom domains → add `op4n.com`
+   (and `www.op4n.com`, redirected to `op4n.com` by a Bulk Redirect or
+   redirect rule). This replaces the GitHub Pages DNS records.
+2. `op4n.me` zone: add a proxied `AAAA @ → 100::` record so the Worker route
+   receives traffic.
+3. Re-dispatch the same SHA and digest with `cutover_complete=true`; every
+   canonical-host check must pass.
+4. UptimeRobot: add `https://op4n.me/SYNTHETIC1` (5 minutes, follow redirects
+   off) and keep it green for 24 hours before any announcement.
+5. Backups: add a `production` target to `backup.yml` with its own secrets.
+
+**Production rollback:** frontend — Cloudflare Pages → `op4n-production` →
+Deployments → roll back, or re-dispatch the previous Staging-verified SHA and
+digest. Workers — Cloudflare → `op4n-redirect-production` /
+`op4n-notifier-production` → Deployments → roll back. Edge Function —
+re-dispatch the previous release. DNS (last resort) — remove the Pages custom
+domain and restore the GitHub Pages records for `op4n.com`; delete the
+`op4n.me` record so short links fail closed rather than guess. Headers — set
+`CSP_MODE=report-only` and redeploy. Database — forward-only, Order 5.
 
 ## Rollback and feature shutdown
 

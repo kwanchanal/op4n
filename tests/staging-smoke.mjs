@@ -3,6 +3,7 @@
 // project reference, and no destination.
 
 import { randomUUID } from "node:crypto";
+import { pathToFileURL } from "node:url";
 
 const STAGING_ORIGIN = "https://staging.op4n.com";
 const SHORT_HOST_ORIGIN = "https://staging.op4n.me";
@@ -459,5 +460,8 @@ async function run() {
   console.log("PASS Staging smoke: create, CORS, reports, redirect, discovery, Latest Links, lookup, spoof rejection, rate limit, runtime config, Admin gate, and disabled sign-up");
 }
 
-if (process.argv.includes("--self-test")) selfTest();
-else await run();
+// Runs only when executed directly, so the Production smoke can import the checks.
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  if (process.argv.includes("--self-test")) selfTest();
+  else await run();
+}

@@ -1,6 +1,7 @@
-// Writes the Staging frontend runtime configuration. It is the only file that
-// differs from the verified artifact and holds no secret: the publishable key
-// is a public client key (RLS and the Admin gate decide what it can do).
+// Writes the frontend runtime configuration for DEPLOY_TARGET (staging by
+// default, or production). It is the only file that differs from the verified
+// artifact and holds no secret: the publishable key is a public client key
+// (RLS and the Admin gate decide what it can do).
 //
 // Usage: node tests/staging-runtime-config.mjs <output-file>
 //        node tests/staging-runtime-config.mjs --self-test
@@ -23,14 +24,17 @@ export function selectPublishableKey(keys) {
   return null;
 }
 
-export function renderRuntimeConfig(ref, publishableKey) {
+const SHORT_HOSTS = { staging: "staging.op4n.me", production: "op4n.me" };
+
+export function renderRuntimeConfig(ref, publishableKey, target = "staging") {
   if (!/^[a-z0-9]{20}$/.test(ref)) throw new Error("invalid project ref shape");
   if (!publishableKey || /secret|service_role/i.test(publishableKey)) throw new Error("no publishable key");
+  if (!Object.hasOwn(SHORT_HOSTS, target)) throw new Error("unknown deploy target");
   return `window.OP4N_RUNTIME_CONFIG = Object.freeze({
-  environment: "staging",
+  environment: "${target}",
   adapter: "http",
   apiBaseUrl: "https://${ref}.supabase.co/functions/v1/op4n-api",
-  shortLinkHost: "staging.op4n.me",
+  shortLinkHost: "${SHORT_HOSTS[target]}",
   authUrl: "https://${ref}.supabase.co",
   publishableKey: ${JSON.stringify(publishableKey)},
 });
@@ -53,12 +57,16 @@ function selfTest() {
   });
   const text = renderRuntimeConfig("abcdefghijklmnopqrst", "sb_publishable_abc");
   if (!text.includes('authUrl: "https://abcdefghijklmnopqrst.supabase.co"')) throw new Error("runtime config render failed");
-  for (const bad of [["bad", "sb_publishable_abc"], ["abcdefghijklmnopqrst", "sb_secret_x"], ["abcdefghijklmnopqrst", null]]) {
+  const production = renderRuntimeConfig("abcdefghijklmnopqrst", "sb_publishable_abc", "production");
+  if (!production.includes('environment: "production"') || !production.includes('shortLinkHost: "op4n.me"')) {
+    throw new Error("production runtime config render failed");
+  }
+  for (const bad of [["bad", "sb_publishable_abc"], ["abcdefghijklmnopqrst", "sb_secret_x"], ["abcdefghijklmnopqrst", null], ["abcdefghijklmnopqrst", "sb_publishable_abc", "preview"]]) {
     let threw = false;
     try { renderRuntimeConfig(...bad); } catch { threw = true; }
     if (!threw) throw new Error("runtime config accepted unsafe input");
   }
-  console.log(`PASS staging runtime config self-tests: ${cases.length + 4} cases`);
+  console.log(`PASS runtime config self-tests: ${cases.length + 6} cases`);
 }
 
 async function run(outputFile) {
@@ -70,8 +78,9 @@ async function run(outputFile) {
   });
   if (!response.ok) throw new Error(`Management API request failed with status ${response.status}`);
   const key = selectPublishableKey(await response.json());
-  await writeFile(outputFile, renderRuntimeConfig(ref, key));
-  console.log("PASS Staging runtime config written (http adapter, Auth URL, publishable key)");
+  const target = process.env.DEPLOY_TARGET || "staging";
+  await writeFile(outputFile, renderRuntimeConfig(ref, key, target));
+  console.log(`PASS ${target} runtime config written (http adapter, Auth URL, publishable key)`);
 }
 
 if (process.argv[2] === "--self-test") selfTest();

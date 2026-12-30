@@ -1,5 +1,5 @@
 // Founder notification Worker (Feature Inventory: "Notify the founder of new
-// reports and safety blocks"). Every 5 minutes it claims due outbox rows from
+// reports and safety blocks"). Every 4 minutes it claims due outbox rows from
 // op4n-api, sends one plain-text digest through Cloudflare Email (send_email
 // binding, verified destination only), and completes the batch as sent or
 // failed. Every 2 minutes it also triggers safety re-screening (Order 47). The
@@ -136,7 +136,7 @@ export const RESCREEN_CRON = "*/2 * * * *";
 // Cloud quota is 2 uris.search calls per minute (2,880/day, below the free
 // 100,000/month); pacing one check every 2 minutes (720/day) leaves the rest
 // for creation instead of spending a burst that the quota would reject. A block is queued in the outbox and reaches the founder
-// in the next 5-minute digest. A failure is logged; links stay due.
+// in the next digest (at most 4 minutes later). A failure is logged; links stay due.
 export async function runRescreen(env, {
   fetchImpl = fetch,
   log = createLogger({ service: "notifier-worker", environment: env?.OP4N_ENVIRONMENT }),
@@ -151,15 +151,29 @@ export async function runRescreen(env, {
   }
 }
 
+// Workers Free allows 5 Cron Triggers per account, shared by Staging and
+// Production, so each environment uses exactly two: the 2-minute tick
+// re-screens every time and sends the digest on every second tick (minutes
+// divisible by 4), and the daily tick runs the ops check and then the digest.
+export const DIGEST_EVERY_MINUTES = 4;
+
+export function scheduledPlan(cron, scheduledTime) {
+  if (cron === DAILY_CHECK_CRON) return { rescreen: false, dailyCheck: true, digest: true };
+  if (cron === RESCREEN_CRON) {
+    const minute = new Date(Number(scheduledTime)).getUTCMinutes();
+    return { rescreen: true, dailyCheck: false, digest: Number.isInteger(minute) && minute % DIGEST_EVERY_MINUTES === 0 };
+  }
+  return { rescreen: false, dailyCheck: false, digest: false };
+}
+
 export default {
   async scheduled(event, env, ctx) {
-    if (event?.cron === RESCREEN_CRON) {
-      ctx.waitUntil(runRescreen(env));
-      return;
-    }
+    const plan = scheduledPlan(event?.cron, event?.scheduledTime);
+    if (plan.rescreen) ctx.waitUntil(runRescreen(env));
+    if (!plan.digest) return;
     const { EmailMessage } = await import("cloudflare:email");
     ctx.waitUntil((async () => {
-      if (event?.cron === DAILY_CHECK_CRON) await runDailyCheck(env);
+      if (plan.dailyCheck) await runDailyCheck(env);
       await runDigest(env, {
         send: (from, to, raw) => env.NOTIFY_EMAIL.send(new EmailMessage(from, to, raw)),
       });
