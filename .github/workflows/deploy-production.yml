@@ -1,0 +1,264 @@
+name: R1 Production deploy
+
+# Promotes one exact release that already passed a Staging deploy (Order 95).
+# The verify job proves, without secrets, that a successful "R1 Staging
+# deploy" run named with this SHA and digest finished within the last 7 days;
+# only then does the protected `production` job wait for founder approval.
+# Database changes are never rolled back automatically.
+run-name: Production deploy ${{ inputs.release_sha }} ${{ inputs.artifact_digest }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: Exact 40-character release SHA that passed Staging
+        required: true
+        type: string
+      artifact_digest:
+        description: Sanitized SHA-256 artifact digest that passed Staging
+        required: true
+        type: string
+      cutover_complete:
+        description: op4n.com and op4n.me already point at Cloudflare (run every canonical-host check)
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  DEPLOY_TARGET: production
+  SUPABASE_CLI: supabase@3.0.0
+  WRANGLER_CLI: wrangler@4.158.0
+  PAGES_PROJECT: op4n-production
+  STAGING_EVIDENCE_MAX_AGE_DAYS: 7
+
+jobs:
+  verify-candidate:
+    name: Verify Staging-proven candidate (no credentials)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Validate dispatch inputs
+        env:
+          REQUESTED_RELEASE_SHA: ${{ inputs.release_sha }}
+          REQUESTED_ARTIFACT_DIGEST: ${{ inputs.artifact_digest }}
+        run: |
+          [[ "$REQUESTED_RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "release_sha must be a full lowercase SHA"; exit 1; }
+          [[ "$REQUESTED_ARTIFACT_DIGEST" =~ ^[0-9a-f]{64}$ ]] || { echo "artifact_digest must be SHA-256"; exit 1; }
+      - name: Require a recent successful Staging deploy of this exact release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          REQUESTED_RELEASE_SHA: ${{ inputs.release_sha }}
+          REQUESTED_ARTIFACT_DIGEST: ${{ inputs.artifact_digest }}
+        run: |
+          title="Staging deploy ${REQUESTED_RELEASE_SHA} ${REQUESTED_ARTIFACT_DIGEST}"
+          finished="$(gh api "repos/${REPOSITORY}/actions/workflows/deploy-staging.yml/runs?status=success&per_page=100" \
+            --jq "[.workflow_runs[] | select(.display_title == \"${title}\" and .conclusion == \"success\")][0].updated_at // empty")"
+          [ -n "$finished" ] || { echo "BLOCKED: no successful Staging deploy of this SHA and digest"; exit 1; }
+          age_days=$(( ( $(date -u +%s) - $(date -u -d "$finished" +%s) ) / 86400 ))
+          [ "$age_days" -le "$STAGING_EVIDENCE_MAX_AGE_DAYS" ] || { echo "BLOCKED: Staging evidence is ${age_days} days old (max ${STAGING_EVIDENCE_MAX_AGE_DAYS})"; exit 1; }
+          echo "PASS Staging evidence: successful deploy of this release finished ${finished}"
+      - name: Check out the exact candidate without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.release_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Use the locked validation runtime
+        uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: 24.15.0
+          cache: npm
+      - name: Prove release identity and that it is on main
+        env:
+          REQUESTED_RELEASE_SHA: ${{ inputs.release_sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$REQUESTED_RELEASE_SHA"
+          git merge-base --is-ancestor "$REQUESTED_RELEASE_SHA" origin/main
+      - name: Re-run credential-free quality gates
+        run: |
+          node tests/dependency-build-check.mjs
+          npm run test:server
+          node tests/secret-hygiene.mjs
+          node tests/foundation-validation.mjs
+          node tests/release-artifact.mjs --self-test
+          node tests/staging-preflight.mjs --self-test
+          node tests/staging-runtime-config.mjs --self-test
+          node tests/site-headers.mjs --self-test
+          node tests/production-smoke.mjs --self-test
+          node tests/run-prototype-smoke.mjs
+      - name: Rebuild and verify candidate identity
+        env:
+          REQUESTED_RELEASE_SHA: ${{ inputs.release_sha }}
+          REQUESTED_ARTIFACT_DIGEST: ${{ inputs.artifact_digest }}
+        run: |
+          node tests/release-artifact.mjs .ci-artifacts "$REQUESTED_RELEASE_SHA"
+          node -e 'const m=require("./.ci-artifacts/release-manifest.json");if(m.artifactDigest!==process.env.REQUESTED_ARTIFACT_DIGEST){console.error("artifact digest mismatch");process.exit(1)}'
+
+  deploy-production:
+    name: Deploy to Production (founder approval required)
+    needs: verify-candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    steps:
+      - name: Check out the exact candidate without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.release_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Use the locked validation runtime
+        uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: 24.15.0
+      - name: Rebuild the verified artifact
+        env:
+          REQUESTED_RELEASE_SHA: ${{ inputs.release_sha }}
+          REQUESTED_ARTIFACT_DIGEST: ${{ inputs.artifact_digest }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$REQUESTED_RELEASE_SHA"
+          node tests/release-artifact.mjs .ci-artifacts "$REQUESTED_RELEASE_SHA"
+          node -e 'const m=require("./.ci-artifacts/release-manifest.json");if(m.artifactDigest!==process.env.REQUESTED_ARTIFACT_DIGEST){console.error("artifact digest mismatch");process.exit(1)}'
+      - name: Require every Production credential before any mutation
+        env:
+          INTERNAL_SERVICE_CREDENTIAL: ${{ secrets.INTERNAL_SERVICE_CREDENTIAL }}
+          SAFETY_PROVIDER_KEY: ${{ secrets.SAFETY_PROVIDER_KEY }}
+          NOTIFY_DESTINATION_EMAIL: ${{ secrets.NOTIFY_DESTINATION_EMAIL }}
+          FOUNDER_SUBJECT_ALLOWLIST: ${{ vars.FOUNDER_SUBJECT_ALLOWLIST }}
+        run: |
+          [ "${#INTERNAL_SERVICE_CREDENTIAL}" -ge 32 ] || { echo "INTERNAL_SERVICE_CREDENTIAL is missing or shorter than 32 characters"; exit 1; }
+          # Production never runs a deterministic safety mode: no key, no deploy.
+          [ -n "$SAFETY_PROVIDER_KEY" ] || { echo "SAFETY_PROVIDER_KEY (Google Web Risk) is required for Production"; exit 1; }
+          [[ "$NOTIFY_DESTINATION_EMAIL" =~ ^[^@[:space:]]+@[^@[:space:]]+$ ]] || { echo "NOTIFY_DESTINATION_EMAIL secret is missing or malformed"; exit 1; }
+          [[ "$FOUNDER_SUBJECT_ALLOWLIST" =~ ^[0-9a-f-]{36}(,[0-9a-f-]{36})*$ ]] || { echo "FOUNDER_SUBJECT_ALLOWLIST variable is missing or malformed"; exit 1; }
+      - name: Preflight the Production project before any mutation
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: node tests/staging-preflight.mjs
+      - name: Apply database migrations to Production
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: npx --yes "$SUPABASE_CLI" db push --remote="$SUPABASE_PROJECT_REF" --yes
+      - name: Set Production function secrets
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          PRODUCTION_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          HMAC_KEY: ${{ secrets.DESTINATION_FINGERPRINT_HMAC_KEY_CURRENT }}
+          HMAC_VERSION: ${{ secrets.DESTINATION_FINGERPRINT_HMAC_VERSION_CURRENT }}
+          INTERNAL_SERVICE_CREDENTIAL: ${{ secrets.INTERNAL_SERVICE_CREDENTIAL }}
+          FOUNDER_SUBJECT_ALLOWLIST: ${{ vars.FOUNDER_SUBJECT_ALLOWLIST }}
+          SAFETY_PROVIDER_KEY: ${{ secrets.SAFETY_PROVIDER_KEY }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+        run: |
+          [[ "$SUPABASE_PROJECT_REF" =~ ^[a-z0-9]{20}$ ]] || { echo "invalid project ref shape"; exit 1; }
+          umask 077
+          secrets_file="$(mktemp)"
+          trap 'rm -f "$secrets_file"' EXIT
+          {
+            echo "OP4N_ENVIRONMENT=production"
+            echo "OP4N_SAFETY_MODE=web-risk"
+            echo "OP4N_SAFETY_PROVIDER_KEY=$SAFETY_PROVIDER_KEY"
+            echo "OP4N_RATE_LIMIT_MODE=postgres"
+            echo "OP4N_SUPABASE_SECRET_KEY=$PRODUCTION_SECRET_KEY"
+            echo "DESTINATION_FINGERPRINT_HMAC_KEY_CURRENT=$HMAC_KEY"
+            echo "DESTINATION_FINGERPRINT_HMAC_VERSION_CURRENT=$HMAC_VERSION"
+            echo "INTERNAL_SERVICE_CREDENTIAL=$INTERNAL_SERVICE_CREDENTIAL"
+            echo "FOUNDER_AUTH_ISSUER=https://${SUPABASE_PROJECT_REF}.supabase.co/auth/v1"
+            echo "FOUNDER_AUTH_AUDIENCE=authenticated"
+            echo "FOUNDER_SUBJECT_ALLOWLIST=$FOUNDER_SUBJECT_ALLOWLIST"
+            echo "OP4N_RELEASE_SHA=$RELEASE_SHA"
+            echo "OP4N_CONFIG_VERSION=production-r1"
+          } > "$secrets_file"
+          npx --yes "$SUPABASE_CLI" secrets set --remote="$SUPABASE_PROJECT_REF" --env-file "$secrets_file" --yes
+      - name: Deploy the op4n-api Edge Function
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: npx --yes "$SUPABASE_CLI" functions deploy op4n-api --remote="$SUPABASE_PROJECT_REF" --no-verify-jwt --use-api --yes
+      - name: Deploy the redirect Worker to op4n.me
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          INTERNAL_SERVICE_CREDENTIAL: ${{ secrets.INTERNAL_SERVICE_CREDENTIAL }}
+        run: |
+          [[ "$SUPABASE_PROJECT_REF" =~ ^[a-z0-9]{20}$ ]] || { echo "invalid project ref shape"; exit 1; }
+          npx --yes "$WRANGLER_CLI" deploy --config workers/redirect/wrangler.toml --env production \
+            --var "API_BASE_URL:https://${SUPABASE_PROJECT_REF}.supabase.co/functions/v1/op4n-api"
+          printf '%s' "$INTERNAL_SERVICE_CREDENTIAL" | \
+            npx --yes "$WRANGLER_CLI" secret put INTERNAL_SERVICE_CREDENTIAL --config workers/redirect/wrangler.toml --env production
+      - name: Deploy the founder notifier Worker (Production)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          INTERNAL_SERVICE_CREDENTIAL: ${{ secrets.INTERNAL_SERVICE_CREDENTIAL }}
+          NOTIFY_DESTINATION_EMAIL: ${{ secrets.NOTIFY_DESTINATION_EMAIL }}
+        run: |
+          [[ "$SUPABASE_PROJECT_REF" =~ ^[a-z0-9]{20}$ ]] || { echo "invalid project ref shape"; exit 1; }
+          npx --yes "$WRANGLER_CLI" deploy --config workers/notifier/wrangler.toml --env production \
+            --var "API_BASE_URL:https://${SUPABASE_PROJECT_REF}.supabase.co/functions/v1/op4n-api"
+          printf '%s' "$INTERNAL_SERVICE_CREDENTIAL" | \
+            npx --yes "$WRANGLER_CLI" secret put INTERNAL_SERVICE_CREDENTIAL --config workers/notifier/wrangler.toml --env production
+          printf '%s' "$NOTIFY_DESTINATION_EMAIL" | \
+            npx --yes "$WRANGLER_CLI" secret put NOTIFY_TO --config workers/notifier/wrangler.toml --env production
+      - name: Write the Production runtime configuration
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: node tests/staging-runtime-config.mjs .ci-artifacts/site/config/runtime-config.js
+      - name: Write Production security headers
+        # Card 9: enforced CSP and staged HSTS. CSP_MODE=report-only and
+        # HSTS_MAX_AGE are optional `production` environment variables used to
+        # roll back or step up without a code change.
+        env:
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          CSP_MODE: ${{ vars.CSP_MODE }}
+          HSTS_MAX_AGE: ${{ vars.HSTS_MAX_AGE }}
+        run: node tests/site-headers.mjs .ci-artifacts/site production "$SUPABASE_PROJECT_REF"
+      - name: Publish the frontend artifact to Cloudflare Pages (Production)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+        run: |
+          status="$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/$PAGES_PROJECT")"
+          if [ "$status" = "404" ]; then
+            npx --yes "$WRANGLER_CLI" pages project create "$PAGES_PROJECT" --production-branch main
+          elif [ "$status" != "200" ]; then
+            echo "Cloudflare Pages project lookup failed with status $status"; exit 1
+          fi
+          npx --yes "$WRANGLER_CLI" pages deploy .ci-artifacts/site \
+            --project-name "$PAGES_PROJECT" --branch main \
+            --commit-hash "$RELEASE_SHA" --commit-dirty=false
+      - name: Smoke-test Production (read-only)
+        env:
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          INTERNAL_SERVICE_CREDENTIAL: ${{ secrets.INTERNAL_SERVICE_CREDENTIAL }}
+          CUTOVER_COMPLETE: ${{ inputs.cutover_complete }}
+          FRONTEND_URL: ${{ inputs.cutover_complete && 'https://op4n.com' || 'https://op4n-production.pages.dev' }}
+        run: node tests/production-smoke.mjs
+      - name: Record deployment state
+        env:
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          ARTIFACT_DIGEST: ${{ inputs.artifact_digest }}
+          CUTOVER_COMPLETE: ${{ inputs.cutover_complete }}
+        run: echo "DEPLOYED target=$DEPLOY_TARGET release=$RELEASE_SHA digest=$ARTIFACT_DIGEST cutover_complete=$CUTOVER_COMPLETE"

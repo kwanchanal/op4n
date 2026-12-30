@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createLogger } from "../../supabase/functions/_shared/log.mjs";
-import { buildMime, DAILY_CHECK_CRON, renderDigest, runDailyCheck, runDigest } from "../../workers/notifier/src/index.mjs";
+import { buildMime, DAILY_CHECK_CRON, RESCREEN_CRON, renderDigest, runDailyCheck, runDigest, scheduledPlan } from "../../workers/notifier/src/index.mjs";
 import { createOpsDailyCheckHandler } from "../../supabase/functions/_shared/internal-handlers.mjs";
 import { readFile } from "node:fs/promises";
 
@@ -125,4 +125,28 @@ test("the daily-check endpoint needs the service credential and returns counts o
   assert.equal(denied.status, 401);
   const response = await handler(new Request("https://x/api/v1/internal/ops/daily-check", { method: "POST", headers: { Authorization: `Bearer ${credential}` } }));
   assert.deepEqual(await response.json(), { estimatedMonthlyInvocations: 690000, invocationPercent: 138, databasePercent: 2, staleS1Cases: 0, alertsQueued: ["quota_critical"] });
+});
+
+test("scheduling: two crons per environment cover re-screen, digest, and the daily check", async () => {
+  const at = (iso) => Date.parse(iso);
+  assert.deepEqual(scheduledPlan(RESCREEN_CRON, at("2026-12-30T10:04:00Z")), { rescreen: true, dailyCheck: false, digest: true });
+  assert.deepEqual(scheduledPlan(RESCREEN_CRON, at("2026-12-30T10:06:00Z")), { rescreen: true, dailyCheck: false, digest: false });
+  assert.deepEqual(scheduledPlan(RESCREEN_CRON, at("2026-12-30T10:00:00Z")), { rescreen: true, dailyCheck: false, digest: true });
+  assert.deepEqual(scheduledPlan(DAILY_CHECK_CRON, at("2026-12-30T01:07:00Z")), { rescreen: false, dailyCheck: true, digest: true });
+  assert.deepEqual(scheduledPlan("*/5 * * * *", at("2026-12-30T10:05:00Z")), { rescreen: false, dailyCheck: false, digest: false });
+  assert.deepEqual(scheduledPlan(RESCREEN_CRON, undefined), { rescreen: true, dailyCheck: false, digest: false });
+  // In one hour the digest runs 15 times (every 4 minutes).
+  let digests = 0;
+  for (let minute = 0; minute < 60; minute += 2) {
+    if (scheduledPlan(RESCREEN_CRON, at(`2026-12-30T10:${String(minute).padStart(2, "0")}:00Z`)).digest) digests += 1;
+  }
+  assert.equal(digests, 15);
+});
+
+test("scheduling: Staging and Production together stay within the Workers Free limit of 5 Cron Triggers", async () => {
+  const toml = await readFile(new URL("../../workers/notifier/wrangler.toml", import.meta.url), "utf8");
+  const lists = [...toml.matchAll(/^crons = \[([^\]]*)\]/gm)].map((match) => match[1].split(",").map((item) => item.trim().replace(/"/g, "")));
+  assert.equal(lists.length, 2, "one cron list per environment (staging, production)");
+  for (const crons of lists) assert.deepEqual(crons, [RESCREEN_CRON, DAILY_CHECK_CRON]);
+  assert.ok(lists.flat().length <= 5);
 });

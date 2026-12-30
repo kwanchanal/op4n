@@ -1,6 +1,6 @@
 # Canonical short-link redirect Worker. Deployed only by
-# .github/workflows/deploy-staging.yml (Staging). Production is enabled by the
-# R1 production cutover card.
+# .github/workflows/deploy-staging.yml (Staging) and
+# .github/workflows/deploy-production.yml (Production, founder approval).
 name = "op4n-redirect"
 main = "src/index.mjs"
 compatibility_date = "2026-11-01"
@@ -21,4 +21,21 @@ invocation_logs = true
 [env.staging.vars]
 OP4N_ENVIRONMENT = "staging"
 FRONTEND_ORIGIN = "https://staging.op4n.com"
+# API_BASE_URL is passed with --var at deploy time; INTERNAL_SERVICE_CREDENTIAL is a Worker secret.
+
+[env.production]
+name = "op4n-redirect-production"
+# The route is inert until op4n.me has a proxied DNS record (cutover step).
+routes = [{ pattern = "op4n.me/*", zone_name = "op4n.me" }]
+
+[env.production.observability]
+enabled = true
+head_sampling_rate = 1
+
+[env.production.observability.logs]
+invocation_logs = true
+
+[env.production.vars]
+OP4N_ENVIRONMENT = "production"
+FRONTEND_ORIGIN = "https://op4n.com"
 # API_BASE_URL is passed with --var at deploy time; INTERNAL_SERVICE_CREDENTIAL is a Worker secret.

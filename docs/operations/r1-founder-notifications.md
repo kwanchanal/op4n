@@ -10,7 +10,7 @@
 1. `submit_report_v1` inserts a `notification_outbox` row in the same
    transaction as the report. The future re-screening job will call
    `enqueue_safety_block_notification_v1` the same way.
-2. Every 5 minutes, the Worker `op4n-notifier-<env>` calls
+2. Every 4 minutes, the Worker `op4n-notifier-<env>` calls
    `POST /api/v1/internal/notifications/claim` using the internal service
    credential. The claim leases due rows for 120 seconds under one batch ID and
    groups them by short code, kind, and reason.
@@ -23,7 +23,7 @@
 
 | Concern | Behavior |
 | --- | --- |
-| Batching | All due events go into one email per 5-minute run. Ten reports become one digest. |
+| Batching | All due events go into one email per 4-minute run (Workers Free allows 5 Cron Triggers per account, so each environment runs a 2-minute and a daily trigger; the digest rides every second 2-minute tick). Ten reports become one digest. |
 | Content | Each entry shows the short code, the reason category or "automatic safety block", a count, first and last times, a link to `/admin`, and the triage targets. Destinations, query strings, report text, and reporter data are never included. |
 | Loss | Rows stay in the outbox until they are completed as sent. A crashed run's lease expires and the rows are claimed again. |
 | Duplicates | Delivery is at-least-once. Only a crash between sending and completing can resend a digest. `Message-ID` is `<batchId@op4n.com>`, so the duplicate is identifiable. |

@@ -161,10 +161,13 @@ function validateWorkflow(path, { deploymentReadiness = false } = {}) {
   console.log(`PASS workflow YAML semantic parse and policy checks: ${repositoryPath(path)}`);
 }
 
-// The Staging deploy workflow is the only workflow allowed to use secrets and
-// a GitHub Environment. It must stay manual, Staging-only, queued, pinned, and
-// keep every secret inside the protected `staging` job.
-function deployWorkflowFailures(text, workflow) {
+// The two deploy workflows are the only workflows allowed to use secrets and a
+// GitHub Environment. Each must stay manual, single-target, queued, pinned,
+// and keep every secret inside its one protected job. Production must also
+// prove Staging evidence for the exact release in its credential-free job.
+const OTHER_TARGET = { staging: "production", production: "staging" };
+
+function deployWorkflowFailures(text, workflow, target = "staging") {
   const problems = [];
   if (workflow.permissions?.contents !== "read" || Object.keys(workflow.permissions ?? {}).length !== 1) {
     problems.push("lacks explicit minimum top-level permissions");
@@ -172,20 +175,30 @@ function deployWorkflowFailures(text, workflow) {
   const triggers = Object.keys(workflow.on ?? {});
   if (triggers.length !== 1 || triggers[0] !== "workflow_dispatch") problems.push("must be manual workflow_dispatch only");
   if (workflow.concurrency?.["cancel-in-progress"] !== false) problems.push("deploy concurrency can cancel an in-progress run");
-  if (workflow.env?.DEPLOY_TARGET !== "staging") problems.push("DEPLOY_TARGET must be staging");
+  if (workflow.concurrency?.group !== `deploy-${target}`) problems.push(`concurrency group must be deploy-${target}`);
+  if (workflow.env?.DEPLOY_TARGET !== target) problems.push(`DEPLOY_TARGET must be ${target}`);
+  if (!String(workflow["run-name"] ?? "").includes("${{ inputs.release_sha }} ${{ inputs.artifact_digest }}")) {
+    problems.push("run-name must record the release SHA and artifact digest");
+  }
   for (const match of text.matchAll(/uses:\s*([^@\s]+)@([^\s#]+)/g)) {
     if (!/^[0-9a-f]{40}$/.test(match[2])) problems.push(`action ${match[1]} is not pinned to a full SHA`);
   }
-  if (/environment:\s*["']?production/i.test(text)) problems.push("must not reference a production environment");
+  if (new RegExp(`environment:\\s*["']?${OTHER_TARGET[target]}`, "i").test(text)) {
+    problems.push(`must not reference the ${OTHER_TARGET[target]} environment`);
+  }
   const jobs = Object.entries(workflow.jobs ?? {});
   const protectedJobs = jobs.filter(([, job]) => job.environment !== undefined);
-  if (protectedJobs.length !== 1 || protectedJobs[0][1].environment !== "staging") {
-    problems.push("exactly one job must bind the staging environment");
+  if (protectedJobs.length !== 1 || protectedJobs[0][1].environment !== target) {
+    problems.push(`exactly one job must bind the ${target} environment`);
   }
   for (const [name, job] of jobs) {
     const body = JSON.stringify(job);
-    if (/\$\{\{\s*secrets\./.test(body) && job.environment !== "staging") {
-      problems.push(`job ${name} references secrets outside the staging environment`);
+    if (/\$\{\{\s*secrets\./.test(body) && job.environment !== target) {
+      problems.push(`job ${name} references secrets outside the ${target} environment`);
+    }
+    if (job.permissions !== undefined) {
+      const allowed = job.environment === undefined && target === "production" ? { contents: "read", actions: "read" } : { contents: "read" };
+      if (JSON.stringify(job.permissions) !== JSON.stringify(allowed)) problems.push(`job ${name} widens permissions`);
     }
     for (const step of job.steps ?? []) {
       if (String(step.uses ?? "").startsWith("actions/checkout@") && step.with?.["persist-credentials"] !== false) {
@@ -195,30 +208,47 @@ function deployWorkflowFailures(text, workflow) {
   }
   const protectedJob = protectedJobs[0]?.[1];
   if (protectedJob && !(protectedJob.needs === "verify-candidate" || protectedJob.needs?.includes?.("verify-candidate"))) {
-    problems.push("staging job must depend on the credential-free verify-candidate job");
+    problems.push(`${target} job must depend on the credential-free verify-candidate job`);
+  }
+  if (target === "production") {
+    const verify = workflow.jobs?.["verify-candidate"];
+    const evidence = (verify?.steps ?? []).find((step) => /Staging deploy of this exact release/.test(step.name ?? ""));
+    if (!evidence || !/deploy-staging\.yml\/runs/.test(evidence.run ?? "") || !/display_title == /.test(evidence.run ?? "")) {
+      problems.push("verify-candidate must require a successful Staging deploy of the exact SHA and digest");
+    }
+    if (!/SAFETY_PROVIDER_KEY \(Google Web Risk\) is required/.test(text)) problems.push("Production must refuse to deploy without the Web Risk key");
   }
   return problems;
 }
 
-function validateDeployWorkflow(path) {
+function validateDeployWorkflow(path, target) {
   const text = readFileSync(path, "utf8");
   const workflow = parseYaml(text, repositoryPath(path));
-  for (const problem of deployWorkflowFailures(text, workflow)) fail(`${repositoryPath(path)} ${problem}`);
+  for (const problem of deployWorkflowFailures(text, workflow, target)) fail(`${repositoryPath(path)} ${problem}`);
 
+  const other = OTHER_TARGET[target];
   const variants = [
-    ["production environment", text.replace("environment: staging", "environment: production")],
+    [`${other} environment`, text.replace(`environment: ${target}`, `environment: ${other}`)],
     ["push trigger", text.replace("on:\n  workflow_dispatch:", "on:\n  push:\n  workflow_dispatch:")],
     ["cancel in progress", text.replace("cancel-in-progress: false", "cancel-in-progress: true")],
     ["unpinned action", text.replace(/actions\/checkout@[0-9a-f]{40}/, "actions/checkout@v4")],
     ["secret in verify job", text.replace("REQUESTED_RELEASE_SHA: ${{ inputs.release_sha }}", "REQUESTED_RELEASE_SHA: ${{ secrets.SUPABASE_PROJECT_REF }}")],
+    ["run-name without identity", text.replace(/^run-name: .*$/m, "run-name: deploy")],
   ];
+  if (target === "production") {
+    variants.push(
+      ["no Staging evidence", text.replace("Require a recent successful Staging deploy of this exact release", "Look around")],
+      ["write permission", text.replace("actions: read", "actions: write")],
+      ["optional Web Risk key", text.replace("SAFETY_PROVIDER_KEY (Google Web Risk) is required for Production", "Web Risk key is optional")],
+    );
+  }
   for (const [label, variant] of variants) {
     if (variant === text) throw new Error(`deploy workflow negative fixture did not apply: ${label}`);
-    if (deployWorkflowFailures(variant, parseYaml(variant, label)).length === 0) {
+    if (deployWorkflowFailures(variant, parseYaml(variant, label), target).length === 0) {
       throw new Error(`deploy workflow policy did not reject: ${label}`);
     }
   }
-  console.log(`PASS deploy workflow policy and ${variants.length} negative variants: ${repositoryPath(path)}`);
+  console.log(`PASS ${target} deploy workflow policy and ${variants.length} negative variants: ${repositoryPath(path)}`);
 }
 
 async function negativeSelfTests() {
@@ -253,7 +283,8 @@ await validateMarkdown(markdown);
 validateOpenApi(join(root, "docs/api/r1-openapi.yaml"));
 validateWorkflow(join(root, ".github/workflows/ci.yml"));
 validateWorkflow(join(root, ".github/workflows/deployment-readiness.yml"), { deploymentReadiness: true });
-validateDeployWorkflow(join(root, ".github/workflows/deploy-staging.yml"));
+validateDeployWorkflow(join(root, ".github/workflows/deploy-staging.yml"), "staging");
+validateDeployWorkflow(join(root, ".github/workflows/deploy-production.yml"), "production");
 await negativeSelfTests();
 
 if (failures.length) {
