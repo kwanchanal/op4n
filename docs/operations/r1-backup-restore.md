@@ -16,7 +16,10 @@ serves a guessed or unverified destination.
 
 ## Nightly backup
 
-`.github/workflows/backup.yml` runs at 02:23 UTC:
+`.github/workflows/backup.yml` runs at 02:23 UTC for both Production and
+Staging (one matrix job each; one failing does not stop the other). A manual
+run backs up the one target you pick (default `production`). Objects are
+stored under `production/` and `staging/` in the same bucket.
 
 1. `supabase db dump` (schema and data) for the target project.
 2. Encrypts the archive with `age` to the founder's public key; only the
@@ -40,7 +43,10 @@ Default notification email) so failures reach the monitored inbox.
    - secrets `BACKUP_SUPABASE_PROJECT_REF`, `BACKUP_SUPABASE_DB_PASSWORD`,
      `BACKUP_R2_ACCOUNT_ID`, `BACKUP_R2_ACCESS_KEY_ID`, `BACKUP_R2_SECRET_ACCESS_KEY`;
    - variables `BACKUP_AGE_RECIPIENT` (the `age1…` key), `BACKUP_R2_BUCKET`,
-     `BACKUP_DB_POOLER_HOST` (Supabase → Connect → Session pooler host).
+     `BACKUP_DB_POOLER_HOST` (Supabase → Connect → Session pooler host; both
+     projects are in Singapore and share `aws-0-ap-southeast-1.pooler.supabase.com`);
+   - for Production: secrets `BACKUP_PRODUCTION_SUPABASE_PROJECT_REF` and
+     `BACKUP_PRODUCTION_SUPABASE_DB_PASSWORD` (the Production database password).
 4. Actions → Nightly database backup → Run workflow (target `staging`), and
    confirm the object appears in R2.
 5. Add the repository variable `BACKUP_ENABLED=true` to turn on the nightly
