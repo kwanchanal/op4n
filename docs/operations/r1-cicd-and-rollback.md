@@ -336,7 +336,8 @@ without a code change (redeploy the same release). Raising HSTS (for example to
    canonical-host check must pass.
 4. UptimeRobot: add `https://op4n.me/SYNTHETIC1` (5 minutes, follow redirects
    off) and keep it green for 24 hours before any announcement.
-5. Backups: add a `production` target to `backup.yml` with its own secrets.
+5. Backups: `backup.yml` backs up Production nightly with its own secrets
+   (`BACKUP_PRODUCTION_SUPABASE_PROJECT_REF`, `BACKUP_PRODUCTION_SUPABASE_DB_PASSWORD`).
 
 **Production rollback:** frontend — Cloudflare Pages → `op4n-production` →
 Deployments → roll back, or re-dispatch the previous Staging-verified SHA and

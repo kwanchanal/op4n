@@ -14,9 +14,9 @@ on:
       target:
         description: "Environment to back up"
         required: true
-        default: staging
+        default: production
         type: choice
-        options: [staging]
+        options: [production, staging]
 
 permissions:
   contents: read
@@ -28,18 +28,23 @@ concurrency:
 jobs:
   backup:
     # Scheduled runs start once the founder sets BACKUP_ENABLED=true after setup.
+    # The nightly run backs up both environments; a manual run backs up one.
     if: github.event_name == 'workflow_dispatch' || vars.BACKUP_ENABLED == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('["{0}"]', inputs.target)) || fromJSON('["production","staging"]') }}
     runs-on: ubuntu-24.04
     environment: backup
     timeout-minutes: 30
     env:
-      TARGET: ${{ inputs.target || 'staging' }}
+      TARGET: ${{ matrix.target }}
       SUPABASE_CLI: supabase@3.0.0
     steps:
       - name: Check the backup configuration
         env:
-          PROJECT_REF: ${{ secrets.BACKUP_SUPABASE_PROJECT_REF }}
-          DB_PASSWORD: ${{ secrets.BACKUP_SUPABASE_DB_PASSWORD }}
+          PROJECT_REF: ${{ matrix.target == 'production' && secrets.BACKUP_PRODUCTION_SUPABASE_PROJECT_REF || secrets.BACKUP_SUPABASE_PROJECT_REF }}
+          DB_PASSWORD: ${{ matrix.target == 'production' && secrets.BACKUP_PRODUCTION_SUPABASE_DB_PASSWORD || secrets.BACKUP_SUPABASE_DB_PASSWORD }}
           AGE_RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT }}
           R2_ACCOUNT_ID: ${{ secrets.BACKUP_R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
@@ -47,9 +52,10 @@ jobs:
           R2_BUCKET: ${{ vars.BACKUP_R2_BUCKET }}
           POOLER_HOST: ${{ vars.BACKUP_DB_POOLER_HOST }}
         run: |
+          [[ "$TARGET" == production || "$TARGET" == staging ]] || { echo "Unknown target $TARGET"; exit 1; }
           [[ "$POOLER_HOST" =~ ^[a-z0-9.-]+\.pooler\.supabase\.com$ ]] || { echo "BACKUP_DB_POOLER_HOST is missing (Supabase → Connect → Session pooler host)"; exit 1; }
-          [[ "$PROJECT_REF" =~ ^[a-z0-9]{20}$ ]] || { echo "BACKUP_SUPABASE_PROJECT_REF is missing"; exit 1; }
-          [ -n "$DB_PASSWORD" ] || { echo "BACKUP_SUPABASE_DB_PASSWORD is missing"; exit 1; }
+          [[ "$PROJECT_REF" =~ ^[a-z0-9]{20}$ ]] || { echo "Project ref for $TARGET is missing (BACKUP_SUPABASE_PROJECT_REF / BACKUP_PRODUCTION_SUPABASE_PROJECT_REF)"; exit 1; }
+          [ -n "$DB_PASSWORD" ] || { echo "DB password for $TARGET is missing (BACKUP_SUPABASE_DB_PASSWORD / BACKUP_PRODUCTION_SUPABASE_DB_PASSWORD)"; exit 1; }
           [[ "$AGE_RECIPIENT" =~ ^age1[0-9a-z]{58}$ ]] || { echo "BACKUP_AGE_RECIPIENT is missing or not an age public key"; exit 1; }
           [[ "$R2_ACCOUNT_ID" =~ ^[0-9a-f]{32}$ ]] || { echo "BACKUP_R2_ACCOUNT_ID is missing"; exit 1; }
           [ -n "$R2_ACCESS_KEY_ID" ] && [ -n "$R2_SECRET_ACCESS_KEY" ] || { echo "R2 credentials are missing"; exit 1; }
@@ -58,8 +64,8 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq age
       - name: Dump, encrypt, and upload
         env:
-          PROJECT_REF: ${{ secrets.BACKUP_SUPABASE_PROJECT_REF }}
-          SUPABASE_DB_PASSWORD: ${{ secrets.BACKUP_SUPABASE_DB_PASSWORD }}
+          PROJECT_REF: ${{ matrix.target == 'production' && secrets.BACKUP_PRODUCTION_SUPABASE_PROJECT_REF || secrets.BACKUP_SUPABASE_PROJECT_REF }}
+          SUPABASE_DB_PASSWORD: ${{ matrix.target == 'production' && secrets.BACKUP_PRODUCTION_SUPABASE_DB_PASSWORD || secrets.BACKUP_SUPABASE_DB_PASSWORD }}
           AGE_RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT }}
           AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
