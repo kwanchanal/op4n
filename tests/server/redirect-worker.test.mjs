@@ -111,6 +111,8 @@ test("unknown code returns the Not Found page; disabled returns the distinct una
     assert.equal(response.headers.get("Location"), null);
     assert.equal(response.headers.get("Cache-Control"), "no-store");
     assert.equal(response.headers.get("X-Robots-Tag"), "noindex, nofollow");
+    assert.equal(response.headers.get("Strict-Transport-Security"), "max-age=300");
+    assert.match(response.headers.get("Permissions-Policy") ?? "", /camera=\(\)/);
     assert.match(response.headers.get("Content-Type"), /^text\/html/);
   }
   const unknownHtml = await unknown.response.text();
