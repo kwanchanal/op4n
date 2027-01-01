@@ -27,6 +27,11 @@ const SECURITY_HEADERS = Object.freeze({
   "X-Content-Type-Options": "nosniff",
   "X-Robots-Tag": "noindex, nofollow",
   "Referrer-Policy": "strict-origin-when-cross-origin",
+  // Card 9: every op4n.me response carries the same staged HSTS and minimal
+  // Permissions-Policy as op4n.com. includeSubDomains/preload need separate
+  // founder approval.
+  "Strict-Transport-Security": "max-age=300",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()",
 });
 
 const PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
