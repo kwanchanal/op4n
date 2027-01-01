@@ -60,8 +60,8 @@ Limits worth knowing:
 - Auth is for the Admin console only. Public sign-up is off until R2.
   `FOUNDER_SUBJECT_ALLOWLIST` names the single Admin user. Site URL is
   `https://op4n.com`.
-- The project pauses after inactivity. The 5-minute UptimeRobot checks keep it
-  awake. Recovery steps: `runbooks/supabase-paused.md`.
+- The project pauses after inactivity. The 5-minute UptimeRobot checks keep
+  Production awake; Staging has no monitor and may pause. Recovery steps: `runbooks/supabase-paused.md`.
 
 ### Google Web Risk (GCP project `op4n-safety`)
 
@@ -99,7 +99,15 @@ Details: `r1-safety-screening.md`.
 Each monitor runs every 5 minutes and alerts `support@op4n.com`:
 1. Keyword "Make Link" on `https://op4n.com/`.
 2. `https://op4n.me/SYNTHETIC1`, expecting a `302` to op4n.com.
-3. `https://staging.op4n.me/SYNTHETIC1`, with the same check.
+3. Production API: `HEAD https://jgzrqazbpcykvbesstbm.supabase.co/functions/v1/op4n-api/api/v1/links`
+   (public Latest Links), expecting `200`. It runs the same database query as
+   the page, so it catches API or database failures that the redirect check
+   could miss.
+
+Staging has no uptime monitor; its deploy smoke tests cover it. Monitors 2 and
+3 both reach the Production API and database, so Production Supabase does not
+pause. Staging Supabase can pause after a quiet week: see
+`runbooks/supabase-paused.md` before a Staging deploy.
 
 `SYNTHETIC1` is one fixed test code that proves the redirect path works. User
 links are never monitored individually.

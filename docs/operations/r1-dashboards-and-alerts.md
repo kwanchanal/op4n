@@ -25,7 +25,7 @@ reaches support@op4n.com.
 | --- | --- | --- | --- |
 | Synthetic redirect down | 2 consecutive failed 5-minute checks of `https://op4n.me/SYNTHETIC1` (expects 302 to op4n.com) | UptimeRobot → support@op4n.com | `runbooks/redirect-outage.md` |
 | Frontend down | Keyword "Make Link" missing on `https://op4n.com/` for 2 checks | UptimeRobot → support@op4n.com | `runbooks/provider-outage.md` |
-| Staging redirect down | Same checks for `staging.op4n.me/SYNTHETIC1` | UptimeRobot → support@op4n.com | `runbooks/redirect-outage.md` |
+| Production API down | 2 failed 5-minute `HEAD` checks of the public Latest Links endpoint (`…/op4n-api/api/v1/links`, expects 200) | UptimeRobot → support@op4n.com | `runbooks/provider-outage.md` |
 | Worker 5xx above 2% for 10 minutes | Cloudflare notification where the plan supports it; otherwise covered by the synthetic check | Cloudflare → support@op4n.com | `runbooks/redirect-outage.md` |
 | Open S1 report older than 24 h | Daily ops check (01:07 UTC) | Founder digest → support@op4n.com | `runbooks/abuse-campaign.md` |
 | Free-quota warning / critical | 70% / 90% of Supabase invocations or database size | Founder digest → support@op4n.com | `r1-quotas.md` |
@@ -43,6 +43,9 @@ readiness names a failing check, the application is.
 2. Monitors (HTTP(s), 5-minute interval):
    - `https://op4n.com/` — keyword "Make Link" must exist.
    - `https://op4n.me/SYNTHETIC1` — Advanced: do not follow redirects; expected status 302.
-   - `https://staging.op4n.me/SYNTHETIC1` — same.
-3. Send a test alert from each monitor and record that it arrived (Order 81/82 Results).
+   - `https://jgzrqazbpcykvbesstbm.supabase.co/functions/v1/op4n-api/api/v1/links`
+     — HTTP `HEAD`, expected 2xx (Production API and database).
+   The free plan allows 3 monitors. The scope is op4n.com and what it depends
+   on (Order 96): never add a monitor per user link. Staging is not monitored.
+3. Send a test alert from each monitor and record that it arrived (Order 81/82/96 Results).
 4. PENDING (non-blocking): choose a mobile push destination.
