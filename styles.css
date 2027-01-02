@@ -2208,6 +2208,26 @@ flex-direction: column-reverse;
   }
 }
 
+/* The shared ".sidebar" rules above reset background, border and padding to
+   the desktop look, which left the mobile drawer transparent over the page.
+   Restore the drawer surface and keep it (and its overlay) above the fixed
+   ad bottom sheet (z-index 40). */
+@media (max-width: 1024px) {
+  .sidebar {
+    width: min(280px, 85vw);
+    padding: 16px 12px 20px;
+    background: var(--card);
+    border-right: 1px solid var(--border);
+    z-index: 50;
+  }
+  .sidebar.is-open {
+    box-shadow: 0 10px 40px hsl(0 0% 0% / 0.18);
+  }
+  .sidebar-overlay {
+    z-index: 45;
+  }
+}
+
 /* R1 Batch A: full short URL wraps instead of truncating; copy fallback. */
 .public-link-card .link-short-url {
   white-space: normal;
