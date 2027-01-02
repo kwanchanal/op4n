@@ -2423,3 +2423,220 @@ flex-direction: column-reverse;
 .public-click-count strong {
   color: #59616d;
 }
+
+/* ── Showcase panel: mailbox photo (three-column desktop, ≥1025px) ───────
+   The panel stretches to the grid row so its top and bottom edges line up
+   with the main card. The photo is fitted to the panel width; its near-black
+   bottom blends into the matching fill colour below it. The copy starts just
+   under the mailbox hinge, which sits at ~70% of the panel width. The
+   scrolling messages sit on a full-width white band that, with the text,
+   fades into the photo at both edges. */
+@media (min-width: 1025px) {
+  .ad-panel {
+    container-type: inline-size;
+    align-self: stretch;
+    max-height: none;
+    min-height: 0;
+    padding: 0 18px 22px;
+    gap: 16px;
+    border: 0;
+    background: #140002 url("message-icons/showcase-mailbox.jpg") center top / 100% auto no-repeat;
+  }
+  .ad-panel-copy {
+    margin-top: 0;
+    padding-top: 272px;
+    padding-top: calc(70cqw + 62px);
+  }
+  .ad-panel-copy p {
+    margin-bottom: 14px;
+    color: #ffffff;
+    text-shadow: 0 1px 2px hsl(0 0% 0% / 0.25);
+  }
+  .ad-panel-copy h2 {
+    border-color: transparent;
+    color: #111827;
+  }
+  .ad-url-domain {
+    color: #111827;
+  }
+  .ad-message-stack {
+    flex: 1 1 auto;
+    width: auto;
+    height: auto;
+    min-height: 180px;
+    margin: 0 -18px;
+    padding: 0 14px;
+    border-radius: 0;
+    background: #ffffff;
+    -webkit-mask-image: linear-gradient(180deg, hsl(0 0% 0% / 0.000) 0.0%, hsl(0 0% 0% / 0.043) 3.2%, hsl(0 0% 0% / 0.156) 6.5%, hsl(0 0% 0% / 0.316) 9.8%, hsl(0 0% 0% / 0.500) 13.0%, hsl(0 0% 0% / 0.684) 16.2%, hsl(0 0% 0% / 0.844) 19.5%, hsl(0 0% 0% / 0.957) 22.8%, hsl(0 0% 0% / 1.000) 26.0%, hsl(0 0% 0% / 1.000) 74.0%, hsl(0 0% 0% / 0.957) 77.2%, hsl(0 0% 0% / 0.844) 80.5%, hsl(0 0% 0% / 0.684) 83.8%, hsl(0 0% 0% / 0.500) 87.0%, hsl(0 0% 0% / 0.316) 90.2%, hsl(0 0% 0% / 0.156) 93.5%, hsl(0 0% 0% / 0.043) 96.8%, hsl(0 0% 0% / 0.000) 100.0%);
+    mask-image: linear-gradient(180deg, hsl(0 0% 0% / 0.000) 0.0%, hsl(0 0% 0% / 0.043) 3.2%, hsl(0 0% 0% / 0.156) 6.5%, hsl(0 0% 0% / 0.316) 9.8%, hsl(0 0% 0% / 0.500) 13.0%, hsl(0 0% 0% / 0.684) 16.2%, hsl(0 0% 0% / 0.844) 19.5%, hsl(0 0% 0% / 0.957) 22.8%, hsl(0 0% 0% / 1.000) 26.0%, hsl(0 0% 0% / 1.000) 74.0%, hsl(0 0% 0% / 0.957) 77.2%, hsl(0 0% 0% / 0.844) 80.5%, hsl(0 0% 0% / 0.684) 83.8%, hsl(0 0% 0% / 0.500) 87.0%, hsl(0 0% 0% / 0.316) 90.2%, hsl(0 0% 0% / 0.156) 93.5%, hsl(0 0% 0% / 0.043) 96.8%, hsl(0 0% 0% / 0.000) 100.0%);
+  }
+  .ad-message-track img {
+    box-shadow: none;
+  }
+  .ad-contact-line {
+    color: hsl(0 0% 100% / 0.92);
+  }
+  .ad-contact-trigger,
+  .ad-contact-trigger:hover,
+  .ad-contact-trigger:focus-visible {
+    color: #ffffff;
+    border-color: hsl(0 0% 100% / 0.7);
+  }
+}
+
+.ad-contact-short {
+  display: none;
+}
+
+/* ── Showcase sheet: mailbox photo (mobile, ≤980px) ──────────────────────
+   The photo is shown ~12% wider than the sheet so the mailbox opening fills
+   the width. Collapsed, the 62px sheet shows a strip of the photo around the
+   courier's eyes behind a white grab bar. Expanded, the copy starts under
+   the hinge (~78% of the width from the top), a single message row scrolls
+   on a white band that fades into the photo, and the contact line is short. */
+@media (max-width: 980px) {
+  .ad-panel {
+    padding: 0 20px 20px;
+    border: 0;
+    background: #140002 url("message-icons/showcase-mailbox.jpg") no-repeat;
+    background-size: 112vw auto;
+    /* Fit short screens without scrolling: the band shrinks first (176px to
+       108px, one message row), then the photo slides up (cropping sky and
+       helmet, keeping the face) until the copy is no closer than 40vw to
+       the top. 212px is
+       the height of everything else (grab bar, copy, pill, contact line,
+       gaps and padding). */
+    max-height: 88vh;
+    max-height: 88svh;
+    --sheet-avail: calc(88vh - 212px);
+    --sheet-avail: calc(88svh - 212px);
+    --copy-pad-full: calc(86vw - 64px);
+    --band-height: clamp(108px, calc(var(--sheet-avail) - var(--copy-pad-full)), 176px);
+    --copy-pad: max(40vw, min(var(--copy-pad-full), calc(var(--sheet-avail) - var(--band-height))));
+    background-position: center calc(var(--copy-pad) - var(--copy-pad-full));
+    transition: max-height 0.52s cubic-bezier(0.32, 0.72, 0, 1),
+      padding 0.42s cubic-bezier(0.32, 0.72, 0, 1),
+      background-position 0.42s cubic-bezier(0.32, 0.72, 0, 1);
+  }
+  .ad-panel.is-collapsed {
+    background-position: center calc(31px - 33vw);
+  }
+  .ad-panel-showcase {
+    max-height: calc(88vh - 44px);
+    max-height: calc(88svh - 44px);
+  }
+  .ad-sheet-handle {
+    min-height: 44px;
+    justify-content: flex-start;
+    padding-top: 8px;
+  }
+  .ad-panel.is-collapsed {
+    padding-top: 9px;
+    padding-bottom: 9px;
+  }
+  .ad-panel.is-collapsed .ad-sheet-handle {
+    min-height: 44px;
+    justify-content: center;
+    padding-top: 0;
+  }
+  .ad-sheet-label {
+    width: 40px;
+    height: 5px;
+    border-radius: 999px;
+    background: hsl(0 0% 100% / 0.92);
+    box-shadow: 0 1px 3px hsl(0 0% 0% / 0.25);
+  }
+  .ad-sheet-arrow {
+    display: none;
+  }
+  .ad-panel-copy {
+    padding-top: var(--copy-pad);
+  }
+  .ad-panel-copy p {
+    margin-bottom: 12px;
+    color: #ffffff;
+    text-shadow: 0 1px 2px hsl(0 0% 0% / 0.25);
+  }
+  .ad-panel-copy h2 {
+    border-color: transparent;
+    background: #fffaf2;
+    color: #111827;
+  }
+  .ad-url-domain {
+    color: #111827;
+  }
+  .ad-message-stack {
+    width: auto;
+    height: var(--band-height);
+    min-height: var(--band-height);
+    /* Fade length follows the band: ~68px at 176px, 34px at 108px. */
+    --band-fade: clamp(34px, calc((var(--band-height) - 72px) / 2 + 16px), 70px);
+    margin: 4px -20px 0;
+    padding: 0 16px;
+    background: #ffffff;
+    -webkit-mask-image: linear-gradient(180deg, hsl(0 0% 0% / 0.000) 0%, hsl(0 0% 0% / 0.043) calc(var(--band-fade) * 0.125), hsl(0 0% 0% / 0.156) calc(var(--band-fade) * 0.25), hsl(0 0% 0% / 0.316) calc(var(--band-fade) * 0.375), hsl(0 0% 0% / 0.500) calc(var(--band-fade) * 0.5), hsl(0 0% 0% / 0.684) calc(var(--band-fade) * 0.625), hsl(0 0% 0% / 0.844) calc(var(--band-fade) * 0.75), hsl(0 0% 0% / 0.957) calc(var(--band-fade) * 0.875), hsl(0 0% 0% / 1.000) calc(var(--band-fade) * 1), hsl(0 0% 0% / 1.000) calc(100% - var(--band-fade) * 1), hsl(0 0% 0% / 0.957) calc(100% - var(--band-fade) * 0.875), hsl(0 0% 0% / 0.844) calc(100% - var(--band-fade) * 0.75), hsl(0 0% 0% / 0.684) calc(100% - var(--band-fade) * 0.625), hsl(0 0% 0% / 0.500) calc(100% - var(--band-fade) * 0.5), hsl(0 0% 0% / 0.316) calc(100% - var(--band-fade) * 0.375), hsl(0 0% 0% / 0.156) calc(100% - var(--band-fade) * 0.25), hsl(0 0% 0% / 0.043) calc(100% - var(--band-fade) * 0.125), hsl(0 0% 0% / 0.000) 100%);
+    mask-image: linear-gradient(180deg, hsl(0 0% 0% / 0.000) 0%, hsl(0 0% 0% / 0.043) calc(var(--band-fade) * 0.125), hsl(0 0% 0% / 0.156) calc(var(--band-fade) * 0.25), hsl(0 0% 0% / 0.316) calc(var(--band-fade) * 0.375), hsl(0 0% 0% / 0.500) calc(var(--band-fade) * 0.5), hsl(0 0% 0% / 0.684) calc(var(--band-fade) * 0.625), hsl(0 0% 0% / 0.844) calc(var(--band-fade) * 0.75), hsl(0 0% 0% / 0.957) calc(var(--band-fade) * 0.875), hsl(0 0% 0% / 1.000) calc(var(--band-fade) * 1), hsl(0 0% 0% / 1.000) calc(100% - var(--band-fade) * 1), hsl(0 0% 0% / 0.957) calc(100% - var(--band-fade) * 0.875), hsl(0 0% 0% / 0.844) calc(100% - var(--band-fade) * 0.75), hsl(0 0% 0% / 0.684) calc(100% - var(--band-fade) * 0.625), hsl(0 0% 0% / 0.500) calc(100% - var(--band-fade) * 0.5), hsl(0 0% 0% / 0.316) calc(100% - var(--band-fade) * 0.375), hsl(0 0% 0% / 0.156) calc(100% - var(--band-fade) * 0.25), hsl(0 0% 0% / 0.043) calc(100% - var(--band-fade) * 0.125), hsl(0 0% 0% / 0.000) 100%);
+  }
+  .ad-message-track img {
+    box-shadow: none;
+  }
+  .ad-contact-line {
+    margin-top: 6px;
+    color: #ffffff;
+    font-size: 13px;
+  }
+  .ad-contact-long {
+    display: none;
+  }
+  .ad-contact-short {
+    display: inline;
+  }
+  .ad-contact-trigger,
+  .ad-contact-trigger:hover,
+  .ad-contact-trigger:focus-visible {
+    color: #ffffff;
+    border-color: hsl(0 0% 100% / 0.8);
+  }
+}
+
+/* ── Mobile greeting header: pigeon photo (≤980px) ───────────────────────
+   The menu button, "Hello," and the prompt pill sit on a photo that bleeds
+   to the main card's edges (undoing .main-scroll padding) with the card's
+   top corners. Text turns white; the pill becomes solid white. */
+@media (max-width: 980px) {
+  .topbar {
+    margin: -16px -20px 0;
+    padding: 10px 20px 18px;
+    border-bottom: 0;
+    border-radius: 15px 15px 0 0;
+    background: #5b7fb8 url("message-icons/mobile-header-pigeon.jpg") center 35% / cover no-repeat;
+  }
+  .topbar .icon-btn {
+    color: #ffffff;
+  }
+  .topbar .icon-btn:hover {
+    background: hsl(0 0% 100% / 0.18);
+  }
+  .topbar .icon-btn .material-symbols-outlined {
+    font-size: 22px;
+    text-shadow: 0 1px 3px hsl(0 0% 0% / 0.35);
+  }
+  .topbar .page-title {
+    color: #ffffff;
+    font-size: 26px;
+    font-weight: 700;
+    text-shadow: 0 1px 4px hsl(0 0% 0% / 0.35);
+  }
+  .topbar .pill-dashed {
+    border: 0;
+    background: #ffffff;
+    box-shadow: 0 2px 10px hsl(0 0% 0% / 0.18);
+  }
+}
+@media (max-width: 640px) {
+  .topbar {
+    margin: -14px -12px 0;
+    padding: 10px 16px 18px;
+  }
+}
